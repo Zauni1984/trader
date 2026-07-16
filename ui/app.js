@@ -1,0 +1,516 @@
+/* Solana Cockpit Trader — frontend logic.
+ * Talks to the Rust/Tauri backend via `invoke`. When no Tauri backend is
+ * present (e.g. opened directly in a browser), a built-in mock keeps the
+ * cockpit fully interactive for design preview. */
+
+// ---------------------------------------------------------------------------
+// invoke bridge (Tauri v2) with mock fallback
+// ---------------------------------------------------------------------------
+const TAURI = window.__TAURI__ && window.__TAURI__.core;
+const IS_MOCK = !TAURI;
+
+async function invoke(cmd, args) {
+  if (TAURI) return window.__TAURI__.core.invoke(cmd, args);
+  return Mock.invoke(cmd, args || {});
+}
+
+const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const num = (v, d = 2) => (v == null || isNaN(v) ? "–" : Number(v).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d }));
+const $ = (id) => document.getElementById(id);
+
+let CONFIG = null;
+let MARKET = null;
+
+// ---------------------------------------------------------------------------
+// boot
+// ---------------------------------------------------------------------------
+async function boot() {
+  if (IS_MOCK) $("mockBanner").classList.remove("hidden");
+  CONFIG = await invoke("get_config");
+  applyConfigToUI(CONFIG);
+  wireEvents();
+  // Seed a demo series so the cockpit is never empty on first launch.
+  await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.0012, volatility: 0.03 } });
+  await refreshAll();
+  // Gentle live loop (only meaningful with a backend; harmless in mock).
+  setInterval(tick, 4000);
+}
+
+async function tick() {
+  if (document.hidden) return;
+  await refreshSignalAndMarket();
+}
+
+async function refreshAll() {
+  await refreshSignalAndMarket();
+  await refreshStats();
+  await refreshPositions();
+}
+
+async function refreshSignalAndMarket() {
+  MARKET = await invoke("get_market");
+  drawChart(MARKET);
+  updatePriceHead(MARKET);
+  const sig = await invoke("evaluate_signal");
+  updateSignal(sig);
+}
+
+async function refreshStats() {
+  const s = await invoke("get_stats");
+  const pnl = s.realized_pnl_eur || 0;
+  setMetric($("mPnl"), eur.format(pnl), pnl);
+  $("mFees").textContent = eur.format(s.total_fees_eur || 0);
+  $("mOpen").textContent = s.open_positions || 0;
+  $("mWL").textContent = `${s.wins || 0} / ${s.losses || 0}`;
+  drawGauge($("gWin"), (s.win_rate || 0) * 100, "#34e07a");
+  $("vWin").textContent = `${num((s.win_rate || 0) * 100, 0)} %`;
+}
+
+async function refreshPositions() {
+  const list = await invoke("list_positions", { status: null, limit: 100 });
+  renderPositions(list);
+}
+
+// ---------------------------------------------------------------------------
+// UI update helpers
+// ---------------------------------------------------------------------------
+function setMetric(el, text, value) {
+  el.textContent = text;
+  el.classList.remove("pos", "neg", "neutral");
+  el.classList.add(value > 0 ? "pos" : value < 0 ? "neg" : "neutral");
+}
+
+function updatePriceHead(m) {
+  $("tokSym").textContent = m.symbol || "—";
+  $("priceSol").textContent = m.last_price_sol ? m.last_price_sol.toPrecision(6) : "–";
+  const eurPrice = m.last_price_sol * m.sol_usd * m.usd_eur;
+  $("priceEur").textContent = eurPrice ? `≈ ${eur.format(eurPrice)}` : "≈ – €";
+  $("solUsd").textContent = `SOL/USD ${num(m.sol_usd, 2)}`;
+}
+
+function updateSignal(sig) {
+  const a = (sig.action || "hold").toLowerCase();
+  const el = $("sigAction");
+  el.textContent = a.toUpperCase();
+  el.className = "signal-action " + a;
+  const ul = $("sigReasons");
+  ul.innerHTML = "";
+  (sig.reasons || []).forEach((r) => {
+    const li = document.createElement("li");
+    li.textContent = r;
+    ul.appendChild(li);
+  });
+
+  const ind = sig.indicators || {};
+  drawGauge($("gRsi"), ind.rsi ?? 50, "#4a9bff");
+  $("vRsi").textContent = ind.rsi != null ? num(ind.rsi, 0) : "–";
+  drawGauge($("gConf"), (sig.confidence || 0) * 100, a === "buy" ? "#34e07a" : a === "sell" ? "#ff5470" : "#ffb454");
+  $("vConf").textContent = `${num((sig.confidence || 0) * 100, 0)} %`;
+
+  $("vEma").textContent = `${fmtSmall(ind.ema_fast)} / ${fmtSmall(ind.ema_slow)}`;
+  $("vMacd").textContent = fmtSmall(ind.macd_hist);
+  $("vBb").textContent = `${fmtSmall(ind.bb_lower)} / ${fmtSmall(ind.bb_upper)}`;
+  $("vVwap").textContent = `${fmtSmall(ind.vwap)} · ${fmtSmall(ind.atr)}`;
+}
+
+function fmtSmall(v) {
+  if (v == null || isNaN(v)) return "–";
+  const a = Math.abs(v);
+  if (a !== 0 && a < 0.001) return v.toExponential(2);
+  return num(v, a < 1 ? 6 : 2);
+}
+
+function renderPositions(list) {
+  const body = $("posBody");
+  body.innerHTML = "";
+  if (!list.length) {
+    body.innerHTML = `<tr><td colspan="8" style="color:var(--muted);text-align:center">Noch keine Trades aufgezeichnet.</td></tr>`;
+    return;
+  }
+  list.forEach((p) => {
+    const tr = document.createElement("tr");
+    const time = new Date(p.opened_ts * 1000).toLocaleString("de-DE", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+    const pnl = p.pnl_eur;
+    const pnlCell = pnl == null ? "–" : `<span style="color:${pnl >= 0 ? "var(--green)" : "var(--red)"}">${eur.format(pnl)}</span>`;
+    const fee = (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0);
+    const close = p.status === "open" ? `<button class="btn sell" style="padding:5px 10px;font-size:11px" data-close="${p.id}">Schließen</button>` : "";
+    tr.innerHTML = `
+      <td>${time}</td>
+      <td>${p.token_symbol}</td>
+      <td><span class="tag ${p.status}">${p.status === "open" ? "OFFEN" : "ZU"}</span></td>
+      <td>${num(p.qty_token, 2)}</td>
+      <td>${eur.format(p.entry_value_eur)}</td>
+      <td>${eur.format(fee)}</td>
+      <td>${pnlCell}</td>
+      <td>${close}</td>`;
+    body.appendChild(tr);
+  });
+  body.querySelectorAll("[data-close]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try {
+        await invoke("close_position", { id: Number(b.dataset.close) });
+        toast("Position geschlossen");
+        await refreshAll();
+      } catch (e) {
+        toast(String(e), true);
+      }
+    })
+  );
+}
+
+// ---------------------------------------------------------------------------
+// canvas drawing
+// ---------------------------------------------------------------------------
+function drawChart(m) {
+  const cv = $("chart");
+  const ctx = cv.getContext("2d");
+  const W = (cv.width = cv.clientWidth * devicePixelRatio);
+  const H = (cv.height = 260 * devicePixelRatio);
+  ctx.clearRect(0, 0, W, H);
+  const candles = (m.candles || []).slice(-120);
+  if (candles.length < 2) return;
+
+  const pad = 12 * devicePixelRatio;
+  const lows = candles.map((c) => c.low);
+  const highs = candles.map((c) => c.high);
+  let min = Math.min(...lows), max = Math.max(...highs);
+  if (min === max) { min *= 0.99; max *= 1.01; }
+  const y = (v) => H - pad - ((v - min) / (max - min)) * (H - 2 * pad);
+  const cw = (W - 2 * pad) / candles.length;
+
+  // grid
+  ctx.strokeStyle = "rgba(90,120,190,0.12)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const gy = pad + (i / 4) * (H - 2 * pad);
+    ctx.beginPath(); ctx.moveTo(pad, gy); ctx.lineTo(W - pad, gy); ctx.stroke();
+  }
+
+  // candles
+  candles.forEach((c, i) => {
+    const x = pad + i * cw + cw / 2;
+    const up = c.close >= c.open;
+    ctx.strokeStyle = up ? "#34e07a" : "#ff5470";
+    ctx.fillStyle = up ? "rgba(52,224,122,0.85)" : "rgba(255,84,112,0.85)";
+    ctx.beginPath(); ctx.moveTo(x, y(c.high)); ctx.lineTo(x, y(c.low)); ctx.stroke();
+    const bw = Math.max(1, cw * 0.6);
+    const yo = y(c.open), yc = y(c.close);
+    ctx.fillRect(x - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
+  });
+
+  // EMA overlays
+  const closes = candles.map((c) => c.close);
+  drawLine(ctx, emaJS(closes, 9), y, pad, cw, "rgba(53,224,200,0.9)");
+  drawLine(ctx, emaJS(closes, 21), y, pad, cw, "rgba(255,92,200,0.8)");
+}
+
+function drawLine(ctx, series, y, pad, cw, color) {
+  ctx.strokeStyle = color; ctx.lineWidth = 1.6 * devicePixelRatio;
+  ctx.beginPath(); let started = false;
+  series.forEach((v, i) => {
+    if (v == null) return;
+    const x = pad + i * cw + cw / 2;
+    if (!started) { ctx.moveTo(x, y(v)); started = true; } else ctx.lineTo(x, y(v));
+  });
+  ctx.stroke();
+}
+
+function drawGauge(cv, value, color) {
+  const ctx = cv.getContext("2d");
+  const W = (cv.width = 150 * devicePixelRatio);
+  const H = (cv.height = 110 * devicePixelRatio);
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H * 0.82, r = W * 0.36;
+  const start = Math.PI, end = 2 * Math.PI;
+  const v = Math.max(0, Math.min(100, value)) / 100;
+
+  ctx.lineWidth = 10 * devicePixelRatio; ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(90,120,190,0.18)";
+  ctx.beginPath(); ctx.arc(cx, cy, r, start, end); ctx.stroke();
+
+  ctx.strokeStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 12 * devicePixelRatio;
+  ctx.beginPath(); ctx.arc(cx, cy, r, start, start + v * (end - start)); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // needle
+  const ang = start + v * (end - start);
+  ctx.strokeStyle = "#e6edf7"; ctx.lineWidth = 2.2 * devicePixelRatio;
+  ctx.beginPath(); ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(ang) * r * 0.9, cy + Math.sin(ang) * r * 0.9); ctx.stroke();
+  ctx.fillStyle = "#e6edf7"; ctx.beginPath(); ctx.arc(cx, cy, 3.2 * devicePixelRatio, 0, 7); ctx.fill();
+}
+
+// ---------------------------------------------------------------------------
+// config <-> UI
+// ---------------------------------------------------------------------------
+function applyConfigToUI(c) {
+  $("cfgRpc").value = c.dex.rpc_url;
+  $("cfgJup").value = c.dex.jupiter_url;
+  $("cfgPump").value = c.dex.pumpfun_url;
+  $("cfgWallet").value = c.dex.wallet_path || "";
+  $("cfgEnv").value = c.env;
+  $("cfgSize").value = c.risk.trade_size_sol;
+  $("cfgSlip").value = c.risk.slippage_bps;
+  $("cfgConf").value = c.risk.min_auto_confidence;
+  setSeg("styleSeg", "style", c.style);
+  setSeg("modeSeg", "mode", c.mode);
+  updateEnvBadge(c.env);
+}
+
+function collectConfig() {
+  CONFIG.dex.rpc_url = $("cfgRpc").value.trim();
+  CONFIG.dex.jupiter_url = $("cfgJup").value.trim();
+  CONFIG.dex.pumpfun_url = $("cfgPump").value.trim();
+  CONFIG.dex.wallet_path = $("cfgWallet").value.trim() || null;
+  CONFIG.env = $("cfgEnv").value;
+  CONFIG.risk.trade_size_sol = parseFloat($("cfgSize").value) || 0.1;
+  CONFIG.risk.slippage_bps = parseInt($("cfgSlip").value) || 100;
+  CONFIG.risk.min_auto_confidence = parseFloat($("cfgConf").value) || 0.7;
+  return CONFIG;
+}
+
+function updateEnvBadge(env) {
+  const b = $("envBadge");
+  b.textContent = env.toUpperCase();
+  b.className = "badge " + env;
+}
+
+function setSeg(segId, attr, value) {
+  document.querySelectorAll(`#${segId} button`).forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset[attr] === value);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// events
+// ---------------------------------------------------------------------------
+function wireEvents() {
+  document.querySelectorAll("#styleSeg button").forEach((b) =>
+    b.addEventListener("click", async () => {
+      CONFIG.style = b.dataset.style; setSeg("styleSeg", "style", CONFIG.style);
+      await invoke("save_config", { config: collectConfig() });
+      await refreshSignalAndMarket();
+    })
+  );
+  document.querySelectorAll("#modeSeg button").forEach((b) =>
+    b.addEventListener("click", async () => {
+      CONFIG.mode = b.dataset.mode; setSeg("modeSeg", "mode", CONFIG.mode);
+      await invoke("save_config", { config: collectConfig() });
+      toast(`Modus: ${CONFIG.mode === "auto" ? "Automatisch" : "Empfehlung"}`);
+    })
+  );
+
+  $("btnDemo").addEventListener("click", async () => {
+    await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.001, volatility: 0.035 } });
+    await refreshAll(); toast("Demo-Daten geladen");
+  });
+  $("btnPoll").addEventListener("click", async () => {
+    try { await invoke("poll_price"); await refreshSignalAndMarket(); toast("Preis aktualisiert"); }
+    catch (e) { toast(String(e), true); }
+  });
+  $("btnBuy").addEventListener("click", async () => {
+    try { const p = await invoke("paper_buy"); toast(`Gekauft: ${num(p.qty_token, 0)} ${p.token_symbol}`); await refreshAll(); }
+    catch (e) { toast(String(e), true); }
+  });
+  $("btnSellLast").addEventListener("click", async () => {
+    const open = (await invoke("list_positions", { status: "open", limit: 1 }))[0];
+    if (!open) { toast("Keine offene Position", true); return; }
+    try { await invoke("close_position", { id: open.id }); toast("Letzte Position geschlossen"); await refreshAll(); }
+    catch (e) { toast(String(e), true); }
+  });
+  $("btnSave").addEventListener("click", async () => {
+    await invoke("save_config", { config: collectConfig() });
+    updateEnvBadge(CONFIG.env); toast("Konfiguration gespeichert");
+  });
+  $("btnConnect").addEventListener("click", async () => {
+    await invoke("save_config", { config: collectConfig() });
+    try {
+      const st = await invoke("dex_status");
+      setConn(st.connected, st.message);
+      $("walletAddr").textContent = st.wallet_address || "– (kein Wallet gesetzt)";
+      if (st.connected) { MARKET = await invoke("get_market"); updatePriceHead(MARKET); }
+    } catch (e) { setConn(false, String(e)); }
+  });
+  $("btnWatch").addEventListener("click", async () => {
+    try {
+      const tokens = await invoke("pumpfun_newest", { limit: 15 });
+      renderWatchlist(tokens); toast(`${tokens.length} Tokens geladen`);
+    } catch (e) { toast(String(e), true); }
+  });
+}
+
+function setConn(ok, msg) {
+  $("connLed").classList.toggle("on", ok);
+  $("connText").textContent = ok ? "verbunden" : "getrennt";
+  if (msg) toast(msg, !ok);
+}
+
+function renderWatchlist(tokens) {
+  const box = $("watchlist");
+  box.innerHTML = "";
+  if (!tokens.length) { box.innerHTML = `<div class="hint">Keine Tokens gefunden.</div>`; return; }
+  tokens.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "token-row";
+    row.innerHTML = `<div><div class="name">${t.symbol || "?"} · ${t.name || ""}</div>
+      <div class="mint">${(t.mint || "").slice(0, 10)}…</div></div>
+      <div class="mc">$${num(t.usd_market_cap, 0)}</div>`;
+    box.appendChild(row);
+  });
+}
+
+function toast(msg, err = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(t._t);
+  t._t = setTimeout(() => (t.className = "toast"), 3200);
+}
+
+// ---------------------------------------------------------------------------
+// tiny JS indicators (chart overlay + mock backend)
+// ---------------------------------------------------------------------------
+function emaJS(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  const k = 2 / (period + 1);
+  let prev = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  out[period - 1] = prev;
+  for (let i = period; i < values.length; i++) { prev = (values[i] - prev) * k + prev; out[i] = prev; }
+  return out;
+}
+function rsiJS(values, period) {
+  if (values.length <= period) return null;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) { const d = values[i] - values[i - 1]; d >= 0 ? (gain += d) : (loss -= d); }
+  let ag = gain / period, al = loss / period;
+  for (let i = period + 1; i < values.length; i++) {
+    const d = values[i] - values[i - 1];
+    ag = (ag * (period - 1) + Math.max(d, 0)) / period;
+    al = (al * (period - 1) + Math.max(-d, 0)) / period;
+  }
+  if (al === 0) return 100;
+  return 100 - 100 / (1 + ag / al);
+}
+
+// ---------------------------------------------------------------------------
+// Mock backend (only used when no Tauri runtime is present)
+// ---------------------------------------------------------------------------
+const Mock = (() => {
+  const state = {
+    config: {
+      env: "paper", mode: "advisory", style: "scalping",
+      dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://quote-api.jup.ag", pumpfun_url: "https://frontend-api.pump.fun", wallet_path: null },
+      risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7 },
+      fx_fallback_usd_eur: 0.92,
+    },
+    candles: [], positions: [], nextId: 1,
+    mint: "So11111111111111111111111111111111111111112", symbol: "DEMO", decimals: 9,
+    sol_usd: 152.4, usd_eur: 0.92,
+  };
+  const last = () => (state.candles.length ? state.candles[state.candles.length - 1].close : 0);
+
+  function gen(opts) {
+    let price = opts.start || 0.0001, out = [];
+    const now = Math.floor(Date.now() / 1000) - opts.points;
+    for (let i = 0; i < opts.points; i++) {
+      const shock = (Math.random() - 0.5) * 2 * (opts.volatility || 0.02);
+      const open = price; price = Math.max(1e-12, price * (1 + (opts.trend || 0) + shock));
+      out.push({ ts: now + i, open, high: Math.max(open, price) * 1.004, low: Math.min(open, price) * 0.996, close: price, volume: 1000 + Math.random() * 4000 });
+    }
+    return out;
+  }
+
+  function evaluate() {
+    const closes = state.candles.map((c) => c.close);
+    const price = last();
+    const snap = { price };
+    if (closes.length < 25) return { action: "hold", confidence: 0, reasons: ["Zu wenig Daten – Demo laden."], indicators: snap };
+    const rsi = rsiJS(closes, 14), ef = emaJS(closes, 9).at(-1), es = emaJS(closes, 21).at(-1);
+    const macdArr = emaJS(closes, 12).map((v, i) => (v != null && emaJS(closes, 26)[i] != null ? v - emaJS(closes, 26)[i] : null));
+    const macdLine = macdArr.at(-1);
+    const sigLine = emaJS(macdArr.filter((v) => v != null), 9).at(-1);
+    const hist = macdLine != null && sigLine != null ? macdLine - sigLine : 0;
+    const vwap = state.candles.reduce((a, c) => a + ((c.high + c.low + c.close) / 3) * c.volume, 0) / state.candles.reduce((a, c) => a + c.volume, 0);
+    Object.assign(snap, { rsi, ema_fast: ef, ema_slow: es, macd: macdLine, macd_hist: hist, vwap, bb_lower: price * 0.97, bb_upper: price * 1.03, atr: price * 0.02 });
+
+    const reasons = [];
+    let votes = [0, 0, 0, 0, 0];
+    votes[0] = Math.max(-1, Math.min(1, (50 - rsi) / 20));
+    if (rsi <= 30) reasons.push(`RSI ${rsi.toFixed(0)} → überverkauft (Kaufzone)`);
+    else if (rsi >= 70) reasons.push(`RSI ${rsi.toFixed(0)} → überkauft (Verkaufszone)`);
+    votes[1] = Math.max(-1, Math.min(1, ((ef - es) / es) * 50));
+    reasons.push(ef > es ? "EMA-fast über EMA-slow → Aufwärtstrend" : "EMA-fast unter EMA-slow → Abwärtstrend");
+    votes[2] = Math.max(-1, Math.min(1, hist / (price * 0.002)));
+    if (hist > 0) reasons.push("MACD-Histogramm positiv → bullishes Momentum");
+    else if (hist < 0) reasons.push("MACD-Histogramm negativ → bearishes Momentum");
+    votes[4] = Math.max(-1, Math.min(1, ((price - vwap) / vwap) * 100));
+    reasons.push(price > vwap ? "Preis über VWAP → Käufer im Vorteil" : "Preis unter VWAP → Verkäufer im Vorteil");
+    const w = [1.3, 1.0, 1.0, 1.2, 0.7], net = votes.reduce((a, v, i) => a + v * w[i], 0) / w.reduce((a, b) => a + b, 0);
+    const action = net >= 0.25 ? "buy" : net <= -0.25 ? "sell" : "hold";
+    return { action, confidence: Math.min(1, Math.abs(net)), reasons, indicators: snap };
+  }
+
+  function openPos() {
+    const price = last();
+    if (!price) throw "Noch keine Preisdaten – erst Demo/Preis laden.";
+    const size = state.config.risk.trade_size_sol, slip = state.config.risk.slippage_bps / 1e4;
+    const fee = size * 0.01, eff = price * (1 + slip), qty = (size - fee) / eff;
+    const rate = state.sol_usd * state.usd_eur;
+    const pos = { id: state.nextId++, opened_ts: Math.floor(Date.now() / 1000), closed_ts: null, env: state.config.env, style: state.config.style, token_mint: state.mint, token_symbol: state.symbol, qty_token: qty, entry_price_sol: eff, entry_value_eur: size * rate, entry_fee_eur: fee * rate, exit_fee_eur: null, sol_usd_entry: state.sol_usd, usd_eur: state.usd_eur, status: "open", pnl_eur: null, pnl_pct: null };
+    state.positions.unshift(pos); return pos;
+  }
+  function closePos(id) {
+    const p = state.positions.find((x) => x.id === id); if (!p) throw "Position nicht gefunden";
+    const price = last(), slip = state.config.risk.slippage_bps / 1e4, eff = price * (1 - slip);
+    const gross = p.qty_token * eff, fee = gross * 0.01, net = gross - fee, rate = state.sol_usd * state.usd_eur;
+    p.exit_value_eur = net * rate; p.exit_fee_eur = fee * rate; p.status = "closed"; p.closed_ts = Math.floor(Date.now() / 1000);
+    p.pnl_eur = p.exit_value_eur - p.entry_value_eur - p.entry_fee_eur - p.exit_fee_eur;
+    p.pnl_pct = p.pnl_eur / p.entry_value_eur; return p;
+  }
+  function stats() {
+    const closed = state.positions.filter((p) => p.status === "closed");
+    const wins = closed.filter((p) => p.pnl_eur > 0).length, losses = closed.length - wins;
+    return {
+      realized_pnl_eur: closed.reduce((a, p) => a + p.pnl_eur, 0),
+      total_fees_eur: state.positions.reduce((a, p) => a + (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0), 0),
+      open_positions: state.positions.filter((p) => p.status === "open").length,
+      closed_positions: closed.length, wins, losses, win_rate: closed.length ? wins / closed.length : 0,
+    };
+  }
+  const view = () => ({ candles: state.candles, mint: state.mint, symbol: state.symbol, sol_usd: state.sol_usd, usd_eur: state.usd_eur, last_price_sol: last() });
+
+  const fakeTokens = () => Array.from({ length: 12 }, (_, i) => ({ mint: "Fk" + Math.random().toString(36).slice(2, 12), name: ["Doge", "Pepe", "Wif", "Bonk", "Cat", "Moon"][i % 6] + " " + (i + 1), symbol: ["DOGE", "PEPE", "WIF", "BONK", "CAT", "MOON"][i % 6], usd_market_cap: Math.random() * 500000, created_timestamp: Date.now(), complete: false }));
+
+  return {
+    async invoke(cmd, args) {
+      switch (cmd) {
+        case "get_config": return JSON.parse(JSON.stringify(state.config));
+        case "save_config": state.config = args.config; return null;
+        case "get_market": return view();
+        case "set_candles": state.candles = args.candles; return null;
+        case "demo_series": state.candles = gen(args.opts); return state.candles;
+        case "evaluate_signal": return evaluate();
+        case "get_stats": return stats();
+        case "list_positions": {
+          let l = state.positions;
+          if (args.status === "open") l = l.filter((p) => p.status === "open");
+          if (args.status === "closed") l = l.filter((p) => p.status === "closed");
+          return l.slice(0, args.limit || 100);
+        }
+        case "paper_buy": return openPos();
+        case "close_position": return closePos(args.id);
+        case "poll_price": {
+          const price = Math.max(1e-12, last() * (1 + (Math.random() - 0.48) * 0.04));
+          state.candles.push({ ts: Math.floor(Date.now() / 1000), open: last(), high: Math.max(last(), price), low: Math.min(last(), price), close: price, volume: 1000 });
+          return view();
+        }
+        case "dex_status": return { connected: true, wallet_address: state.config.dex.wallet_path ? "MockWa11et1111111111111111111111111111111111" : null, sol_usd: state.sol_usd, usd_eur: state.usd_eur, env: state.config.env, message: "Vorschau-Modus: simulierte Verbindung." };
+        case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
+        default: throw "unbekannter Befehl: " + cmd;
+      }
+    },
+  };
+})();
+
+window.addEventListener("DOMContentLoaded", boot);

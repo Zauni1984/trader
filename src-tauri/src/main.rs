@@ -1,0 +1,153 @@
+// Prevents an extra console window on Windows in release.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod state;
+
+use state::{AppState, DemoOpts, DexStatus, MarketView};
+use tauri::Manager;
+use trader_core::config::AppConfig;
+use trader_core::dex::pumpfun::PumpToken;
+use trader_core::journal::{Position, Stats};
+use trader_core::models::{Candle, Signal};
+
+// ---- Commands ---------------------------------------------------------------
+
+#[tauri::command]
+fn get_config(state: tauri::State<'_, AppState>) -> Result<AppConfig, String> {
+    Ok(state.config.lock().unwrap().clone())
+}
+
+#[tauri::command]
+fn save_config(state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+    {
+        let mut c = state.config.lock().unwrap();
+        *c = config;
+        c.save(&state.config_path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Return the current market view (candles + prices) held in memory.
+#[tauri::command]
+fn get_market(state: tauri::State<'_, AppState>) -> Result<MarketView, String> {
+    Ok(state.market.lock().unwrap().view())
+}
+
+/// Replace the candle buffer (used to load a series or push demo data).
+#[tauri::command]
+fn set_candles(state: tauri::State<'_, AppState>, candles: Vec<Candle>) -> Result<(), String> {
+    state.market.lock().unwrap().candles = candles;
+    Ok(())
+}
+
+/// Evaluate the strategy on the current candles with the configured style.
+#[tauri::command]
+fn evaluate_signal(state: tauri::State<'_, AppState>) -> Result<Signal, String> {
+    let style = state.config.lock().unwrap().style;
+    let candles = state.market.lock().unwrap().candles.clone();
+    Ok(trader_core::strategy::evaluate(&candles, style))
+}
+
+/// Journal statistics for the cockpit gauges.
+#[tauri::command]
+fn get_stats(state: tauri::State<'_, AppState>) -> Result<Stats, String> {
+    state.journal.lock().unwrap().stats().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_positions(
+    state: tauri::State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<Position>, String> {
+    use trader_core::journal::PositionStatus;
+    let st = match status.as_deref() {
+        Some("open") => Some(PositionStatus::Open),
+        Some("closed") => Some(PositionStatus::Closed),
+        _ => None,
+    };
+    state
+        .journal
+        .lock()
+        .unwrap()
+        .list_positions(st, limit.unwrap_or(100))
+        .map_err(|e| e.to_string())
+}
+
+/// Open a (paper) position at the latest known price using configured sizing.
+#[tauri::command]
+fn paper_buy(state: tauri::State<'_, AppState>) -> Result<Position, String> {
+    state.open_position().map_err(|e| e.to_string())
+}
+
+/// Close a position at the latest known price.
+#[tauri::command]
+fn close_position(state: tauri::State<'_, AppState>, id: i64) -> Result<Position, String> {
+    state.close_position(id).map_err(|e| e.to_string())
+}
+
+/// Check the DEX connection: wallet address, live SOL price and FX rate.
+#[tauri::command]
+async fn dex_status(state: tauri::State<'_, AppState>) -> Result<DexStatus, String> {
+    state.refresh_dex_status().await.map_err(|e| e.to_string())
+}
+
+/// Poll the live price (in SOL) of the tracked token and append a candle.
+#[tauri::command]
+async fn poll_price(state: tauri::State<'_, AppState>) -> Result<MarketView, String> {
+    state.poll_price().await.map_err(|e| e.to_string())
+}
+
+/// List the newest pump.fun tokens (sniping watchlist).
+#[tauri::command]
+async fn pumpfun_newest(
+    state: tauri::State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<PumpToken>, String> {
+    state.pumpfun_newest(limit.unwrap_or(20)).await.map_err(|e| e.to_string())
+}
+
+/// Generate a synthetic candle series for previewing indicators offline.
+#[tauri::command]
+fn demo_series(state: tauri::State<'_, AppState>, opts: DemoOpts) -> Result<Vec<Candle>, String> {
+    let candles = state::generate_demo_series(&opts);
+    state.market.lock().unwrap().candles = candles.clone();
+    Ok(candles)
+}
+
+// ---- App bootstrap ----------------------------------------------------------
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let state = AppState::bootstrap(&config_dir, &data_dir)
+                .map_err(|e| format!("failed to init app state: {e}"))?;
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            get_market,
+            set_candles,
+            evaluate_signal,
+            get_stats,
+            list_positions,
+            paper_buy,
+            close_position,
+            dex_status,
+            poll_price,
+            pumpfun_newest,
+            demo_series,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running trader-desktop");
+}

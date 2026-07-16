@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solana Cockpit Trader</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">◎</div>
+        <div>
+          <h1>SOLANA COCKPIT TRADER</h1>
+          <small>DEX · Sniping · Scalping · KI-Signale</small>
+        </div>
+      </div>
+      <div class="spacer"></div>
+
+      <div class="seg" id="styleSeg" title="Handelsstil">
+        <button data-style="sniping">SNIPING</button>
+        <button data-style="scalping">SCALPING</button>
+        <button data-style="swing">SWING</button>
+      </div>
+
+      <div class="seg magenta" id="modeSeg" title="Ausführungsmodus">
+        <button data-mode="advisory">EMPFEHLUNG</button>
+        <button data-mode="auto">AUTO</button>
+      </div>
+
+      <span class="badge paper" id="envBadge">PAPER</span>
+
+      <div class="status-led">
+        <span class="led" id="connLed"></span>
+        <span id="connText">getrennt</span>
+      </div>
+    </header>
+
+    <div class="mock-banner hidden" id="mockBanner">
+      ⚠ VORSCHAU-MODUS · kein Tauri-Backend erkannt — Daten sind simuliert
+    </div>
+
+    <div class="grid">
+      <!-- LEFT column -->
+      <div class="col">
+        <!-- Chart -->
+        <section class="panel">
+          <h2>Marktdaten</h2>
+          <div class="price-head">
+            <span class="sym" id="tokSym">SOL</span>
+            <span class="big" id="priceSol">–</span>
+            <span class="sub">SOL/Token</span>
+            <span class="sub" id="priceEur">≈ – €</span>
+            <span class="sub" id="solUsd">SOL/USD –</span>
+          </div>
+          <canvas class="chart" id="chart" width="900" height="260"></canvas>
+          <div class="controls">
+            <button class="btn ghost" id="btnPoll">↻ Preis abfragen</button>
+            <button class="btn ghost" id="btnDemo">▚ Demo-Daten laden</button>
+          </div>
+        </section>
+
+        <!-- Indicators -->
+        <section class="panel">
+          <h2>Indikatoren</h2>
+          <div class="gauges">
+            <div class="gauge"><canvas id="gRsi" width="150" height="110"></canvas><div class="cap">RSI</div><div class="val" id="vRsi">–</div></div>
+            <div class="gauge"><canvas id="gConf" width="150" height="110"></canvas><div class="cap">Konfidenz</div><div class="val" id="vConf">–</div></div>
+            <div class="gauge"><canvas id="gWin" width="150" height="110"></canvas><div class="cap">Trefferquote</div><div class="val" id="vWin">–</div></div>
+          </div>
+          <div class="pl-grid" style="margin-top:14px">
+            <div class="metric"><div class="k">EMA schnell / langsam</div><div class="v neutral" id="vEma" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">MACD Histogramm</div><div class="v neutral" id="vMacd" style="font-size:15px">–</div></div>
+            <div class="metric"><div class="k">Bollinger unten / oben</div><div class="v neutral" id="vBb" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">VWAP · ATR</div><div class="v neutral" id="vVwap" style="font-size:15px">– · –</div></div>
+          </div>
+        </section>
+
+        <!-- Positions -->
+        <section class="panel">
+          <h2>Positionen &amp; Journal</h2>
+          <div class="scrolly">
+            <table>
+              <thead>
+                <tr><th>Zeit</th><th>Token</th><th>Status</th><th>Menge</th><th>Einstieg €</th><th>Gebühr €</th><th>P/L €</th><th></th></tr>
+              </thead>
+              <tbody id="posBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT column -->
+      <div class="col">
+        <!-- Signal -->
+        <section class="panel">
+          <h2>KI-Signal</h2>
+          <div class="signal-action hold" id="sigAction">HOLD</div>
+          <ul class="reasons" id="sigReasons"></ul>
+          <div class="controls" style="margin-top:14px">
+            <button class="btn buy" id="btnBuy">▲ KAUFEN</button>
+            <button class="btn sell" id="btnSellLast">▼ LETZTE SCHLIESSEN</button>
+          </div>
+        </section>
+
+        <!-- P/L -->
+        <section class="panel">
+          <h2>Gewinn / Verlust (EUR)</h2>
+          <div class="pl-grid">
+            <div class="metric"><div class="k">Realisierter P/L</div><div class="v neutral" id="mPnl">0,00 €</div></div>
+            <div class="metric"><div class="k">Gebühren gesamt</div><div class="v neutral" id="mFees">0,00 €</div></div>
+            <div class="metric"><div class="k">Offene Positionen</div><div class="v neutral" id="mOpen">0</div></div>
+            <div class="metric"><div class="k">Trades (W / L)</div><div class="v neutral" id="mWL">0 / 0</div></div>
+          </div>
+        </section>
+
+        <!-- Setup -->
+        <section class="panel">
+          <h2>Setup · DEX-Verbindung</h2>
+          <div class="form">
+            <div class="full">
+              <label>Solana RPC URL</label>
+              <input id="cfgRpc" placeholder="https://api.mainnet-beta.solana.com" />
+            </div>
+            <div>
+              <label>Jupiter URL</label>
+              <input id="cfgJup" placeholder="https://quote-api.jup.ag" />
+            </div>
+            <div>
+              <label>pump.fun API</label>
+              <input id="cfgPump" placeholder="https://frontend-api.pump.fun" />
+            </div>
+            <div class="full">
+              <label>Wallet-Keypair-Datei (Pfad)</label>
+              <input id="cfgWallet" placeholder="C:\\Users\\you\\wallet.json  (leer lassen für Paper)" />
+            </div>
+            <div>
+              <label>Umgebung</label>
+              <select id="cfgEnv"><option value="paper">Paper (simuliert)</option><option value="live">Live (echt)</option></select>
+            </div>
+            <div>
+              <label>Ordergröße (SOL)</label>
+              <input id="cfgSize" type="number" step="0.01" value="0.1" />
+            </div>
+            <div>
+              <label>Slippage (bps)</label>
+              <input id="cfgSlip" type="number" step="10" value="100" />
+            </div>
+            <div>
+              <label>Min. Auto-Konfidenz</label>
+              <input id="cfgConf" type="number" step="0.05" min="0" max="1" value="0.7" />
+            </div>
+          </div>
+          <div class="controls" style="margin-top:14px">
+            <button class="btn" id="btnSave">💾 Speichern</button>
+            <button class="btn" id="btnConnect">🔌 Verbinden &amp; prüfen</button>
+          </div>
+          <div class="hint" id="dexHint">
+            Wallet-Adresse: <span id="walletAddr">–</span><br />
+            <span class="warn">Hinweis:</span> Der Secret-Key verlässt niemals deinen PC und wird nie gespeichert.
+            Live-Ausführung ist bewusst noch gesperrt (Sicherheits-Seam in <code>executor.rs</code>).
+          </div>
+        </section>
+
+        <!-- pump.fun watchlist -->
+        <section class="panel">
+          <h2>pump.fun · Neueste Tokens</h2>
+          <div class="scrolly" id="watchlist"><div class="hint">„Sniping"-Watchlist — klicke „Laden", um die neuesten Tokens abzurufen.</div></div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnWatch">⟳ Watchlist laden</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
