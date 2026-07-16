@@ -64,6 +64,22 @@ impl Default for RiskConfig {
     }
 }
 
+/// KI (Claude) settings. The API key is **never** stored here — only the model
+/// choice and whether AI recommendations are enabled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    /// Anthropic model id (e.g. "claude-opus-4-8").
+    pub model: String,
+    /// Whether the Claude recommendation is enabled.
+    pub enabled: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self { model: crate::ai::DEFAULT_MODEL.to_string(), enabled: false }
+    }
+}
+
 /// Top-level app config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -72,6 +88,8 @@ pub struct AppConfig {
     pub style: TradeStyle,
     pub dex: DexConfig,
     pub risk: RiskConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
     /// Fallback USD→EUR rate used when the FX API is unreachable.
     pub fx_fallback_usd_eur: f64,
 }
@@ -84,6 +102,7 @@ impl Default for AppConfig {
             style: TradeStyle::Scalping,
             dex: DexConfig::default(),
             risk: RiskConfig::default(),
+            ai: AiConfig::default(),
             fx_fallback_usd_eur: 0.92,
         }
     }

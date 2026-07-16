@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use trader_core::ai::{AiContext, AiRecommendation, ClaudeClient};
 use trader_core::config::AppConfig;
 use trader_core::dex::executor::{Executor, FeeModel};
 use trader_core::dex::jupiter::JupiterClient;
 use trader_core::dex::pumpfun::{PumpFunClient, PumpToken};
 use trader_core::dex::wallet::Wallet;
 use trader_core::journal::{Journal, NewPosition, Position};
-use trader_core::models::{mints, Candle, TradingEnv};
+use trader_core::models::{mints, Candle, TradeStyle, TradingEnv};
 use trader_core::{fx, Error, Result};
 
 /// In-memory market data for the tracked token.
@@ -52,6 +53,14 @@ pub struct MarketView {
     pub last_price_sol: f64,
 }
 
+/// KI status for the setup panel (never exposes the key itself).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiStatus {
+    pub has_key: bool,
+    pub model: String,
+    pub enabled: bool,
+}
+
 /// DEX connection status for the setup panel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DexStatus {
@@ -86,12 +95,20 @@ pub struct AppState {
     pub market: Mutex<Market>,
     pub http: reqwest::Client,
     pub config_path: PathBuf,
+    /// Claude API key held in memory only; persisted to `key_path`, never to config/journal.
+    pub claude_key: Mutex<Option<String>>,
+    pub key_path: PathBuf,
 }
 
 impl AppState {
     pub fn bootstrap(config_dir: &Path, data_dir: &Path) -> Result<Self> {
         let config_path = config_dir.join("config.json");
         let config = AppConfig::load(&config_path)?;
+        let key_path = config_dir.join("claude_key.txt");
+        let claude_key = std::fs::read_to_string(&key_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let journal = Journal::open(&data_dir.join("journal.sqlite"))?;
         let http = reqwest::Client::builder()
             .user_agent("solana-cockpit-trader/0.1")
@@ -111,7 +128,83 @@ impl AppState {
             market: Mutex::new(market),
             http,
             config_path,
+            claude_key: Mutex::new(claude_key),
+            key_path,
         })
+    }
+
+    /// Store the Claude API key (in memory + `key_path`). Empty string clears it.
+    pub fn set_claude_key(&self, key: String) -> Result<()> {
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return self.clear_claude_key();
+        }
+        if let Some(parent) = self.key_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&self.key_path, &key)?;
+        // Best-effort: restrict permissions on Unix (no-op on Windows).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.key_path, std::fs::Permissions::from_mode(0o600));
+        }
+        *self.claude_key.lock().unwrap() = Some(key);
+        Ok(())
+    }
+
+    pub fn clear_claude_key(&self) -> Result<()> {
+        let _ = std::fs::remove_file(&self.key_path);
+        *self.claude_key.lock().unwrap() = None;
+        Ok(())
+    }
+
+    /// KI status without ever exposing the key.
+    pub fn ai_status(&self) -> AiStatus {
+        let has_key = self.claude_key.lock().unwrap().is_some();
+        let c = self.config.lock().unwrap();
+        AiStatus { has_key, model: c.ai.model.clone(), enabled: c.ai.enabled }
+    }
+
+    /// Ask Claude for a recommendation on the current market snapshot.
+    pub async fn ai_recommend(&self) -> Result<AiRecommendation> {
+        let api_key = self
+            .claude_key
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| Error::Config("Kein Claude-API-Key gesetzt.".into()))?;
+        let (model, style) = {
+            let c = self.config.lock().unwrap();
+            (c.ai.model.clone(), c.style)
+        };
+
+        let (candles, symbol, price_sol, sol_usd, usd_eur) = {
+            let m = self.market.lock().unwrap();
+            (
+                m.candles.clone(),
+                m.symbol.clone(),
+                m.last_price_sol().unwrap_or(0.0),
+                m.sol_usd.max(0.0),
+                m.usd_eur,
+            )
+        };
+        let signal = trader_core::strategy::evaluate(&candles, style);
+
+        let ctx = AiContext {
+            symbol,
+            style: style_label(style),
+            env: env_label(self.config.lock().unwrap().env),
+            price_sol,
+            price_eur: price_sol * sol_usd * usd_eur,
+            rule_action: format!("{:?}", signal.action).to_lowercase(),
+            rule_confidence: signal.confidence,
+            rule_reasons: signal.reasons.clone(),
+            indicators: signal.indicators.clone(),
+        };
+
+        let client = ClaudeClient::new(self.http.clone(), api_key, model);
+        client.recommend(&ctx).await
     }
 
     fn fee_model(&self) -> FeeModel {
@@ -285,6 +378,14 @@ fn env_label(env: TradingEnv) -> String {
     match env {
         TradingEnv::Paper => "paper".into(),
         TradingEnv::Live => "live".into(),
+    }
+}
+
+fn style_label(style: TradeStyle) -> String {
+    match style {
+        TradeStyle::Sniping => "sniping".into(),
+        TradeStyle::Scalping => "scalping".into(),
+        TradeStyle::Swing => "swing".into(),
     }
 }
 

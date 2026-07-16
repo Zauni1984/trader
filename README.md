@@ -17,8 +17,13 @@ Gewinn/Verlust in Euro** aufgezeichnet.
 
 - **Cockpit-GUI** im Armaturenbrett-Stil: Candlestick-Chart mit EMA-Overlays, Neon-Gauges
   (RSI, Konfidenz, Trefferquote), Signal-Panel, P/L-Cluster in Euro.
-- **KI-/Regel-Signal-Engine** mit gewichteter Aggregation aus RSI, EMA-Cross, MACD,
+- **Regel-Signal-Engine** mit gewichteter Aggregation aus RSI, EMA-Cross, MACD,
   Bollinger-Bändern und VWAP.
+- **Echte KI-Empfehlung via Claude** (Anthropic Messages API): Marktmomentaufnahme +
+  Regel-Signal gehen an Claude, das eine strukturierte Empfehlung (Aktion, Konfidenz,
+  Begründung, Risiko-Hinweis) als garantiertes JSON zurückliefert. Modellwahl (Opus 4.8 /
+  Sonnet 5 / Haiku 4.5) im Setup; **API-Key wird lokal & maskiert gespeichert**, nie ans
+  Frontend zurückgegeben.
 - **Drei Handelsstile**: `Sniping` (momentum-lastig, kurze Fenster), `Scalping`
   (mean-reversion), `Swing` (trendfolgend) – jeder mit eigenen Indikator-Parametern.
 - **Zwei Ausführungsmodi**: `Empfehlung` (Mensch bestätigt) und `Auto` (automatische
@@ -101,12 +106,25 @@ sodass das komplette Cockpit interaktiv erkundet werden kann.
 5. **Kaufen** öffnet eine Position; **Schließen** realisiert den P/L – alles landet im
    Journal mit Gebühren und Euro-Ergebnis.
 
+## KI-Setup (Claude)
+
+1. Im Setup-Panel unter **„KI · Claude-API"** den Anthropic-API-Key (`sk-ant-…`) eintragen,
+   Modell wählen, **KI speichern**.
+2. Im Panel **„🧠 Claude-Empfehlung"** auf **Claude fragen** klicken — Claude analysiert die
+   aktuelle Marktmomentaufnahme und gibt Aktion, Konfidenz, Begründung und Risiko-Hinweis.
+
+Der Key wird lokal in `claude_key.txt` (App-Config-Ordner) mit `chmod 600` gespeichert, ist in
+`.gitignore` ausgeschlossen und wird **nie** ans Frontend zurückgegeben. Rust hat keine offizielle
+Anthropic-SDK, daher spricht die App die **Messages-API direkt über HTTPS** an und nutzt
+**Structured Outputs** für garantiert parsbares JSON.
+
 ## Sicherheit
 
 - Der **Secret-Key verlässt niemals den Prozess** und wird nie in Config oder Journal
   geschrieben. Es wird nur ein **Pfad** zu einer vom Nutzer kontrollierten Keypair-Datei
   gespeichert.
-- `.gitignore` schließt `*.keypair`, `*.wallet`, `wallet.json`, `secrets.json`, `.env` aus.
+- `.gitignore` schließt `*.keypair`, `*.wallet`, `wallet.json`, `secrets.json`,
+  `claude_key.txt`, `.env` aus.
 - **Live-Ausführung ist gesperrt**, bis der Signatur-Pfad geprüft und freigeschaltet wurde.
 
 ## Roadmap / Live-Trading aktivieren

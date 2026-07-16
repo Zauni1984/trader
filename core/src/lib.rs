@@ -13,6 +13,7 @@
 //! - [`fx`]          USD → EUR conversion
 //! - [`dex`]         Solana DEX access (Jupiter quotes, pump.fun, wallet, executor)
 
+pub mod ai;
 pub mod config;
 pub mod dex;
 pub mod fx;

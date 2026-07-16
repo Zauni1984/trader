@@ -21,14 +21,23 @@ const $ = (id) => document.getElementById(id);
 let CONFIG = null;
 let MARKET = null;
 
+// Anthropic models offered in the settings dropdown.
+const AI_MODELS = [
+  ["claude-opus-4-8", "Claude Opus 4.8 (stärkste Analyse)"],
+  ["claude-sonnet-5", "Claude Sonnet 5 (schnell & günstiger)"],
+  ["claude-haiku-4-5", "Claude Haiku 4.5 (am günstigsten)"],
+];
+
 // ---------------------------------------------------------------------------
 // boot
 // ---------------------------------------------------------------------------
 async function boot() {
   if (IS_MOCK) $("mockBanner").classList.remove("hidden");
   CONFIG = await invoke("get_config");
+  populateAiModels();
   applyConfigToUI(CONFIG);
   wireEvents();
+  await refreshAiStatus();
   // Seed a demo series so the cockpit is never empty on first launch.
   await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.0012, volatility: 0.03 } });
   await refreshAll();
@@ -243,6 +252,30 @@ function drawGauge(cv, value, color) {
 // ---------------------------------------------------------------------------
 // config <-> UI
 // ---------------------------------------------------------------------------
+function populateAiModels() {
+  const sel = $("cfgAiModel");
+  sel.innerHTML = "";
+  AI_MODELS.forEach(([id, label]) => {
+    const o = document.createElement("option");
+    o.value = id; o.textContent = label;
+    sel.appendChild(o);
+  });
+}
+
+async function refreshAiStatus() {
+  try {
+    const s = await invoke("ai_status");
+    $("cfgAiModel").value = s.model;
+    $("cfgAiEnabled").value = String(s.enabled);
+    $("aiKeyStatus").innerHTML = s.has_key
+      ? '<span style="color:var(--green)">✔ Key gesetzt</span>'
+      : '<span style="color:var(--red)">✘ kein Key</span>';
+    $("aiState").textContent = s.has_key
+      ? 'Bereit — „Claude fragen" klicken.'
+      : 'Claude-API-Key im Setup eintragen, dann „Claude fragen".';
+  } catch (e) { /* ignore */ }
+}
+
 function applyConfigToUI(c) {
   $("cfgRpc").value = c.dex.rpc_url;
   $("cfgJup").value = c.dex.jupiter_url;
@@ -266,6 +299,9 @@ function collectConfig() {
   CONFIG.risk.trade_size_sol = parseFloat($("cfgSize").value) || 0.1;
   CONFIG.risk.slippage_bps = parseInt($("cfgSlip").value) || 100;
   CONFIG.risk.min_auto_confidence = parseFloat($("cfgConf").value) || 0.7;
+  if (!CONFIG.ai) CONFIG.ai = {};
+  CONFIG.ai.model = $("cfgAiModel").value;
+  CONFIG.ai.enabled = $("cfgAiEnabled").value === "true";
   return CONFIG;
 }
 
@@ -331,6 +367,35 @@ function wireEvents() {
       if (st.connected) { MARKET = await invoke("get_market"); updatePriceHead(MARKET); }
     } catch (e) { setConn(false, String(e)); }
   });
+  $("btnAiSave").addEventListener("click", async () => {
+    await invoke("save_config", { config: collectConfig() });
+    const key = $("cfgAiKey").value.trim();
+    if (key) {
+      try { await invoke("set_claude_key", { key }); $("cfgAiKey").value = ""; }
+      catch (e) { toast(String(e), true); return; }
+    }
+    await refreshAiStatus();
+    toast("KI-Einstellungen gespeichert");
+  });
+  $("btnAiClear").addEventListener("click", async () => {
+    await invoke("clear_claude_key");
+    await refreshAiStatus();
+    toast("Claude-Key gelöscht");
+  });
+  $("btnAskClaude").addEventListener("click", async () => {
+    const btn = $("btnAskClaude");
+    btn.disabled = true; btn.textContent = "⏳ Claude denkt…";
+    try {
+      const rec = await invoke("ai_recommend");
+      renderAiRecommendation(rec);
+    } catch (e) {
+      $("aiState").textContent = String(e);
+      toast(String(e), true);
+    } finally {
+      btn.disabled = false; btn.textContent = "🧠 Claude fragen";
+    }
+  });
+
   $("btnWatch").addEventListener("click", async () => {
     try {
       const tokens = await invoke("pumpfun_newest", { limit: 15 });
@@ -343,6 +408,19 @@ function setConn(ok, msg) {
   $("connLed").classList.toggle("on", ok);
   $("connText").textContent = ok ? "verbunden" : "getrennt";
   if (msg) toast(msg, !ok);
+}
+
+function renderAiRecommendation(rec) {
+  $("aiState").classList.add("hidden");
+  $("aiResult").classList.remove("hidden");
+  const a = (rec.action || "hold").toLowerCase();
+  const el = $("aiAction");
+  el.textContent = `${a.toUpperCase()}  ·  ${num((rec.confidence || 0) * 100, 0)} %`;
+  el.className = "signal-action " + a;
+  el.style.fontSize = "30px";
+  $("aiReasoning").textContent = rec.reasoning || "–";
+  $("aiRisk").textContent = rec.risk_note || "–";
+  $("aiMeta").textContent = `Modell: ${rec.model || "?"}`;
 }
 
 function renderWatchlist(tokens) {
@@ -402,8 +480,10 @@ const Mock = (() => {
       env: "paper", mode: "advisory", style: "scalping",
       dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://quote-api.jup.ag", pumpfun_url: "https://frontend-api.pump.fun", wallet_path: null },
       risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7 },
+      ai: { model: "claude-opus-4-8", enabled: false },
       fx_fallback_usd_eur: 0.92,
     },
+    aiKey: null,
     candles: [], positions: [], nextId: 1,
     mint: "So11111111111111111111111111111111111111112", symbol: "DEMO", decimals: 9,
     sol_usd: 152.4, usd_eur: 0.92,
@@ -507,6 +587,22 @@ const Mock = (() => {
         }
         case "dex_status": return { connected: true, wallet_address: state.config.dex.wallet_path ? "MockWa11et1111111111111111111111111111111111" : null, sol_usd: state.sol_usd, usd_eur: state.usd_eur, env: state.config.env, message: "Vorschau-Modus: simulierte Verbindung." };
         case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
+        case "set_claude_key": state.aiKey = (args.key || "").trim() || null; return null;
+        case "clear_claude_key": state.aiKey = null; return null;
+        case "ai_status": return { has_key: !!state.aiKey, model: state.config.ai.model, enabled: state.config.ai.enabled };
+        case "ai_recommend": {
+          if (!state.aiKey) throw "Kein Claude-API-Key gesetzt.";
+          const sig = evaluate();
+          const acts = ["buy", "sell", "hold"];
+          const action = acts.includes(sig.action) ? sig.action : "hold";
+          return {
+            action,
+            confidence: Math.min(1, (sig.confidence || 0.3) + 0.1),
+            reasoning: `(Vorschau) Auf Basis von ${sig.reasons[0] || "der Indikatoren"} und dem Momentum wirkt die Lage ${action === "buy" ? "leicht bullisch" : action === "sell" ? "eher bearish" : "neutral"}. In echt analysiert hier Claude die Momentaufnahme.`,
+            risk_note: "Memecoin-/DEX-Handel ist hochriskant; Position klein halten und Stop-Loss setzen.",
+            model: state.config.ai.model,
+          };
+        }
         default: throw "unbekannter Befehl: " + cmd;
       }
     },

@@ -3,8 +3,9 @@
 
 mod state;
 
-use state::{AppState, DemoOpts, DexStatus, MarketView};
+use state::{AiStatus, AppState, DemoOpts, DexStatus, MarketView};
 use tauri::Manager;
+use trader_core::ai::AiRecommendation;
 use trader_core::config::AppConfig;
 use trader_core::dex::pumpfun::PumpToken;
 use trader_core::journal::{Position, Stats};
@@ -107,6 +108,32 @@ async fn pumpfun_newest(
     state.pumpfun_newest(limit.unwrap_or(20)).await.map_err(|e| e.to_string())
 }
 
+// ---- KI (Claude) commands --------------------------------------------------
+
+/// Store the Claude API key (persisted locally, never returned to the UI).
+#[tauri::command]
+fn set_claude_key(state: tauri::State<'_, AppState>, key: String) -> Result<(), String> {
+    state.set_claude_key(key).map_err(|e| e.to_string())
+}
+
+/// Remove the stored Claude API key.
+#[tauri::command]
+fn clear_claude_key(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.clear_claude_key().map_err(|e| e.to_string())
+}
+
+/// KI status (has a key? which model? enabled?) — never exposes the key.
+#[tauri::command]
+fn ai_status(state: tauri::State<'_, AppState>) -> Result<AiStatus, String> {
+    Ok(state.ai_status())
+}
+
+/// Ask Claude for a recommendation on the current market snapshot.
+#[tauri::command]
+async fn ai_recommend(state: tauri::State<'_, AppState>) -> Result<AiRecommendation, String> {
+    state.ai_recommend().await.map_err(|e| e.to_string())
+}
+
 /// Generate a synthetic candle series for previewing indicators offline.
 #[tauri::command]
 fn demo_series(state: tauri::State<'_, AppState>, opts: DemoOpts) -> Result<Vec<Candle>, String> {
@@ -147,6 +174,10 @@ fn main() {
             poll_price,
             pumpfun_newest,
             demo_series,
+            set_claude_key,
+            clear_claude_key,
+            ai_status,
+            ai_recommend,
         ])
         .run(tauri::generate_context!())
         .expect("error while running trader-desktop");

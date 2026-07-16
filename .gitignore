@@ -17,6 +17,7 @@ dist-ssr
 *.wallet
 wallet.json
 secrets.json
+claude_key.txt
 .env
 
 # OS / editor

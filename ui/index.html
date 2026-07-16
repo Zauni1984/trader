@@ -105,6 +105,21 @@
           </div>
         </section>
 
+        <!-- Claude AI recommendation -->
+        <section class="panel">
+          <h2>🧠 Claude-Empfehlung</h2>
+          <div id="aiState" class="hint">Claude-API-Key im Setup eintragen, dann „Claude fragen".</div>
+          <div id="aiResult" class="hidden">
+            <div class="signal-action hold" id="aiAction" style="font-size:30px">–</div>
+            <div class="metric" style="margin-bottom:8px"><div class="k">Begründung</div><div class="v neutral" id="aiReasoning" style="font-size:13px;font-weight:500;line-height:1.5"></div></div>
+            <div class="metric"><div class="k">⚠ Risiko-Hinweis</div><div class="v" id="aiRisk" style="font-size:13px;font-weight:500;line-height:1.5;color:var(--amber)"></div></div>
+            <div class="hint" id="aiMeta"></div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn" id="btnAskClaude">🧠 Claude fragen</button>
+          </div>
+        </section>
+
         <!-- P/L -->
         <section class="panel">
           <h2>Gewinn / Verlust (EUR)</h2>
@@ -161,6 +176,32 @@
             Wallet-Adresse: <span id="walletAddr">–</span><br />
             <span class="warn">Hinweis:</span> Der Secret-Key verlässt niemals deinen PC und wird nie gespeichert.
             Live-Ausführung ist bewusst noch gesperrt (Sicherheits-Seam in <code>executor.rs</code>).
+          </div>
+
+          <h2 style="margin-top:20px">🧠 KI · Claude-API</h2>
+          <div class="form">
+            <div class="full">
+              <label>Claude-API-Key (sk-ant-…)</label>
+              <input id="cfgAiKey" type="password" placeholder="wird lokal gespeichert, nie an das Frontend zurückgegeben" />
+            </div>
+            <div>
+              <label>Modell</label>
+              <select id="cfgAiModel"></select>
+            </div>
+            <div>
+              <label>KI-Empfehlung</label>
+              <select id="cfgAiEnabled"><option value="true">aktiviert</option><option value="false">deaktiviert</option></select>
+            </div>
+          </div>
+          <div class="controls" style="margin-top:14px">
+            <button class="btn" id="btnAiSave">💾 KI speichern</button>
+            <button class="btn ghost" id="btnAiClear">🗑 Key löschen</button>
+          </div>
+          <div class="hint" id="aiHint">
+            Key-Status: <span id="aiKeyStatus">–</span><br />
+            Der API-Key wird lokal in <code>claude_key.txt</code> (App-Config-Ordner) gespeichert, per
+            <code>chmod 600</code> geschützt, ist in <code>.gitignore</code> ausgeschlossen und wird nie ans
+            Frontend zurückgegeben. Kosten fallen pro Anfrage bei Anthropic an.
           </div>
         </section>
 
