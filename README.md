@@ -76,6 +76,15 @@ Nur die Kernlogik testen (plattformunabhängig, auch unter Linux/macOS):
 cargo test -p trader-core
 ```
 
+### Fertigen Windows-Build herunterladen (ohne lokale Toolchain)
+
+Ein Windows-Installer lässt sich **nur auf Windows** erzeugen (MSVC + WebView2). Wer keine
+lokale Windows-Toolchain hat, nutzt die **GitHub-Actions-Pipeline** (`.github/workflows/build.yml`):
+Sie testet den Core auf Linux und baut auf einem **Windows-Runner** automatisch `.msi` und
+`.exe` (Paper-Trading ist der Standardmodus). Die Installer liegen anschließend als
+**Artefakt** (`solana-cockpit-trader-windows`) im jeweiligen Actions-Run zum Download bereit.
+Manuell auslösbar über den Reiter *Actions → build → Run workflow*.
+
 ### GUI-Vorschau ohne Build
 
 `ui/index.html` lässt sich direkt im Browser öffnen. Erkennt die Seite kein
