@@ -24,7 +24,8 @@ impl Default for DexConfig {
     fn default() -> Self {
         Self {
             rpc_url: "https://api.mainnet-beta.solana.com".into(),
-            jupiter_url: "https://quote-api.jup.ag".into(),
+            // Jupiter's free hosted API (the old quote-api.jup.ag/v6 host is retired).
+            jupiter_url: "https://lite-api.jup.ag".into(),
             pumpfun_url: "https://frontend-api.pump.fun".into(),
             wallet_path: None,
         }
@@ -115,8 +116,16 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let text = std::fs::read_to_string(path)?;
-        let cfg = serde_json::from_str(&text)?;
+        let mut cfg: AppConfig = serde_json::from_str(&text)?;
+        cfg.migrate();
         Ok(cfg)
+    }
+
+    /// Upgrade retired defaults in an existing config (e.g. the old Jupiter host).
+    fn migrate(&mut self) {
+        if self.dex.jupiter_url.contains("quote-api.jup.ag") {
+            self.dex.jupiter_url = "https://lite-api.jup.ag".into();
+        }
     }
 
     /// Persist to `path`, creating parent directories as needed.
@@ -127,5 +136,23 @@ impl AppConfig {
         let text = serde_json::to_string_pretty(self)?;
         std::fs::write(path, text)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_jupiter_url_is_lite_api() {
+        assert_eq!(DexConfig::default().jupiter_url, "https://lite-api.jup.ag");
+    }
+
+    #[test]
+    fn migrate_upgrades_legacy_jupiter_host() {
+        let mut cfg = AppConfig::default();
+        cfg.dex.jupiter_url = "https://quote-api.jup.ag".into();
+        cfg.migrate();
+        assert_eq!(cfg.dex.jupiter_url, "https://lite-api.jup.ag");
     }
 }

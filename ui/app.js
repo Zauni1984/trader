@@ -478,7 +478,7 @@ const Mock = (() => {
   const state = {
     config: {
       env: "paper", mode: "advisory", style: "scalping",
-      dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://quote-api.jup.ag", pumpfun_url: "https://frontend-api.pump.fun", wallet_path: null },
+      dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://lite-api.jup.ag", pumpfun_url: "https://frontend-api.pump.fun", wallet_path: null },
       risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7 },
       ai: { model: "claude-opus-4-8", enabled: false },
       fx_fallback_usd_eur: 0.92,

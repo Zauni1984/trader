@@ -46,7 +46,8 @@ impl JupiterClient {
         amount: u64,
         slippage_bps: u32,
     ) -> Result<Quote> {
-        let url = format!("{}/v6/quote", self.base_url.trim_end_matches('/'));
+        // Jupiter Swap API v1 quote endpoint (hosted at lite-api.jup.ag / api.jup.ag).
+        let url = format!("{}/swap/v1/quote", self.base_url.trim_end_matches('/'));
         let resp = self
             .http
             .get(&url)
