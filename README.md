@@ -29,6 +29,18 @@ Gewinn/Verlust in Euro** aufgezeichnet.
   (mean-reversion), `Swing` (trendfolgend) – jeder mit eigenen Indikator-Parametern.
 - **Zwei Ausführungsmodi**: `Empfehlung` (Mensch bestätigt) und `Auto` (automatische
   Ausführung ab Mindest-Konfidenz).
+- **Auto-Pilot (Hochfrequenz-Handel)**: ein autonomer Handels­roboter mit professionellen
+  Risikoregeln — **Stop-Loss**, **Take-Profit**, **Trailing-Stop**, **Zeit-Exit**,
+  **Gegensignal-Exit**, **Cooldown**, **Max-Positionen** und **Tages-Verlustlimit
+  (Kill-Switch)**. Läuft in einer Backend-Schleife im konfigurierbaren Tick-Intervall und
+  zeigt jede Aktion in einem Live-Aktivitätsprotokoll. Die Entscheidungslogik ist rein und
+  unit-getestet.
+- **Token-Suche**: jedes beliebige Solana-Token per Symbol, Name oder Mint-Adresse finden
+  (Jupiter Token API v2) und mit einem Klick handeln — die Decimals werden automatisch
+  übernommen.
+- **Live-P/L & Trade-Details**: offene Positionen zeigen den **unrealisierten P/L in Echtzeit**;
+  ein Klick auf eine Position öffnet alle Details (Ein-/Ausstiegspreis, Gebühren, P/L in € und %,
+  On-Chain-Signaturen).
 - **Trade-Journal (SQLite)**: jede Position mit Ein-/Ausstieg, Gebühren und realisiertem
   P/L in Euro; Aggregatstatistiken (Trefferquote, Gebühren gesamt, offene Positionen).
 - **DEX-Anbindung**: Live-SOL-Preis und Token-Preise via Jupiter, pump.fun-Watchlist der
@@ -57,7 +69,7 @@ trader/
 ```
 
 Die Architektur trennt bewusst **UI-agnostische Kernlogik** (`core`) vom dünnen
-**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 22 Unit-Tests abgesichert.
+**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 52 Unit-Tests abgesichert.
 
 ## Voraussetzungen (Windows 11)
 
@@ -119,6 +131,33 @@ Der Key wird lokal in `claude_key.txt` (App-Config-Ordner) mit `chmod 600` gespe
 `.gitignore` ausgeschlossen und wird **nie** ans Frontend zurückgegeben. Rust hat keine offizielle
 Anthropic-SDK, daher spricht die App die **Messages-API direkt über HTTPS** an und nutzt
 **Structured Outputs** für garantiert parsbares JSON.
+
+## Auto-Pilot (autonomer Hochfrequenz-Handel)
+
+Im Panel **„🤖 Auto-Pilot"** lässt sich der Bot mit einem Klick starten/stoppen. Er handelt
+das **aktuell getrackte Token in der aktuellen Umgebung** (Demo *oder* Live) automatisch nach
+konfigurierbaren Regeln. Eine Backend-Schleife pollt im **Tick-Intervall** den Preis, wertet
+das Signal aus und wendet die Risikoregeln an:
+
+| Regel | Bedeutung |
+|-------|-----------|
+| **Stop-Loss %** | schließt bei ≥ X % Verlust gegenüber dem Einstieg |
+| **Take-Profit %** | schließt bei ≥ X % Gewinn |
+| **Trailing-Stop %** | sichert Gewinne: schließt bei X % Rückgang vom Hoch (nur im Plus) |
+| **Zeit-Exit** | schließt eine Position nach X Sekunden (kein Bag-Holding) |
+| **Gegensignal-Exit** | schließt, wenn das Signal auf VERKAUF dreht |
+| **Min. Konfidenz** | Mindest-Signalstärke für einen Einstieg |
+| **Cooldown** | Mindestabstand zwischen zwei Einstiegen (Anti-Overtrading) |
+| **Max. Positionen** | Obergrenze gleichzeitig offener Positionen |
+| **Tages-Verlustlimit €** | **Kill-Switch**: stoppt neue Käufe ab X € Tagesverlust (Exits laufen weiter) |
+
+Jede Aktion (Kauf, Exit mit Grund + P/L, Fehler) erscheint im **Live-Aktivitätsprotokoll**. Die
+Entscheidungslogik liegt rein und UI-unabhängig in [`core/src/autotrader.rs`] und ist mit
+Unit-Tests für jede Regel abgesichert.
+
+> ⚠️ Im **Live-Modus** bewegt der Auto-Pilot **echtes Geld** ohne weitere Einzelbestätigung —
+> Regeln vorher im Demo-Modus prüfen und mit Kleinstbeträgen starten. Es gelten weiterhin alle
+> Live-Gates (Ordergrößen-Limit, Preis-Impact-Schutz, Fee-Payer-Prüfung).
 
 ## Live-Trading (echte On-Chain-Swaps)
 

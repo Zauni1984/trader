@@ -115,6 +115,9 @@ pub struct AppConfig {
     pub risk: RiskConfig,
     #[serde(default)]
     pub ai: AiConfig,
+    /// Autonomous trade-management (auto-pilot) rules.
+    #[serde(default)]
+    pub auto: crate::autotrader::AutoConfig,
     /// Fallback USD→EUR rate used when the FX API is unreachable.
     pub fx_fallback_usd_eur: f64,
 }
@@ -128,6 +131,7 @@ impl Default for AppConfig {
             dex: DexConfig::default(),
             risk: RiskConfig::default(),
             ai: AiConfig::default(),
+            auto: crate::autotrader::AutoConfig::default(),
             fx_fallback_usd_eur: 0.92,
         }
     }

@@ -315,6 +315,20 @@ impl Journal {
         Ok(positions)
     }
 
+    /// Sum of realized P/L (EUR) for positions closed at or after `since_ts`.
+    /// Used by the auto-pilot's daily-loss kill-switch.
+    pub fn realized_pnl_since(&self, since_ts: i64) -> Result<f64> {
+        let v = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(pnl_eur),0) FROM positions WHERE status='closed' AND closed_ts >= ?1",
+                params![since_ts],
+                |r| r.get(0),
+            )
+            .unwrap_or(0.0);
+        Ok(v)
+    }
+
     /// Aggregate stats across all recorded positions.
     pub fn stats(&self) -> Result<Stats> {
         let mut s = Stats::default();
@@ -475,6 +489,17 @@ mod tests {
             .is_err());
         let pos = j.get_position(id).unwrap().unwrap();
         assert!((pos.pnl_eur.unwrap() - 9.50).abs() < 1e-9);
+    }
+
+    #[test]
+    fn realized_pnl_since_filters_by_close_time() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = j.open_position(&sample(TradingEnv::Paper)).unwrap();
+        j.close_position(id, 1_700_000_600, 0.00015, 30.0, 0.30, 155.0, None)
+            .unwrap();
+        // Closed at 1_700_000_600: included from an earlier cutoff, excluded from a later one.
+        assert!((j.realized_pnl_since(1_700_000_000).unwrap() - 9.50).abs() < 1e-9);
+        assert_eq!(j.realized_pnl_since(1_700_000_601).unwrap(), 0.0);
     }
 
     #[test]

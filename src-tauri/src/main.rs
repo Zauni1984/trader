@@ -3,7 +3,7 @@
 
 mod state;
 
-use state::{AiStatus, AppState, DemoOpts, DexStatus, MarketView};
+use state::{AiStatus, AppState, AutoStatus, DemoOpts, DexStatus, MarketView};
 use tauri::Manager;
 use trader_core::ai::AiRecommendation;
 use trader_core::config::AppConfig;
@@ -166,6 +166,27 @@ async fn ai_recommend(state: tauri::State<'_, AppState>) -> Result<AiRecommendat
     state.ai_recommend().await.map_err(|e| e.to_string())
 }
 
+// ---- Auto-pilot commands ---------------------------------------------------
+
+/// Current auto-pilot status + activity log for the UI.
+#[tauri::command]
+fn auto_status(state: tauri::State<'_, AppState>) -> Result<AutoStatus, String> {
+    Ok(state.auto_status())
+}
+
+/// Start/stop the autonomous trading engine.
+#[tauri::command]
+fn set_auto_enabled(state: tauri::State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.set_auto_enabled(enabled).map_err(|e| e.to_string())
+}
+
+/// Run a single auto-pilot iteration on demand (used by the mock/preview and
+/// as a manual "step now"). The background loop calls the same logic.
+#[tauri::command]
+async fn auto_step(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.auto_step().await.map_err(|e| e.to_string())
+}
+
 /// Generate a synthetic candle series for previewing indicators offline.
 #[tauri::command]
 fn demo_series(state: tauri::State<'_, AppState>, opts: DemoOpts) -> Result<Vec<Candle>, String> {
@@ -190,6 +211,28 @@ fn main() {
             let state = AppState::bootstrap(&config_dir, &data_dir)
                 .map_err(|e| format!("failed to init app state: {e}"))?;
             app.manage(state);
+
+            // Background auto-pilot loop: ticks only while enabled, at the
+            // configured interval. Runs the same `auto_step` as the manual command.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let (enabled, interval) = {
+                        let st = handle.state::<AppState>();
+                        let c = st.config.lock().unwrap();
+                        (c.auto.enabled, c.auto.interval_secs.clamp(1, 60))
+                    };
+                    if enabled {
+                        let st = handle.state::<AppState>();
+                        // Errors are recorded in the auto log; keep the loop alive.
+                        let _ = st.auto_step().await;
+                        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                    } else {
+                        // Idle poll so toggling on is picked up quickly.
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -213,6 +256,9 @@ fn main() {
             set_token,
             search_tokens,
             wallet_balance,
+            auto_status,
+            set_auto_enabled,
+            auto_step,
         ])
         .run(tauri::generate_context!())
         .expect("error while running trader-desktop");

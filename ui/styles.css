@@ -211,6 +211,19 @@ input:focus, select:focus { outline: none; border-color: var(--border-glow); box
 tr.pos-row { cursor: pointer; }
 tr.pos-row:hover td { background: rgba(53,224,200,0.08); }
 
+/* ---- auto-pilot ---- */
+.auto-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-state { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.auto-state .led { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); box-shadow: none; }
+.auto-state .led.on { background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 1.8s infinite; }
+.auto-log { max-height: 200px; margin-top: 8px; font-family: var(--mono); font-size: 11.5px; }
+.auto-log .row { padding: 5px 6px; border-bottom: 1px solid rgba(90,120,190,0.08); display: flex; gap: 8px; }
+.auto-log .row .t { color: var(--muted); flex: 0 0 auto; }
+.auto-log .row.entry .m { color: var(--green); }
+.auto-log .row.exit .m { color: var(--blue); }
+.auto-log .row.error .m { color: var(--red); }
+.auto-log .row.info .m { color: var(--muted); }
+
 /* ---- modal ---- */
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(4,8,16,0.72); backdrop-filter: blur(3px);

@@ -1,10 +1,12 @@
 //! Application state shared across Tauri commands.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use trader_core::ai::{AiContext, AiRecommendation, ClaudeClient};
+use trader_core::autotrader::{self, EngineInput, OpenPos};
 use trader_core::config::AppConfig;
 use trader_core::dex::executor::{Executor, FeeModel};
 use trader_core::dex::jupiter::JupiterClient;
@@ -93,6 +95,38 @@ impl Default for DemoOpts {
     }
 }
 
+/// One entry in the auto-pilot activity log (shown live in the UI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoLogEntry {
+    pub ts: i64,
+    /// "entry" | "exit" | "info" | "error" — drives the colour in the UI.
+    pub kind: String,
+    pub message: String,
+}
+
+/// Auto-pilot status snapshot for the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoStatus {
+    pub enabled: bool,
+    pub interval_secs: u64,
+    pub last_tick_ts: i64,
+    pub managed_positions: usize,
+    pub realized_today_eur: f64,
+    pub last_error: Option<String>,
+    pub log: Vec<AutoLogEntry>,
+}
+
+/// In-memory runtime state for the auto-pilot (not persisted).
+#[derive(Default)]
+pub struct AutoRuntime {
+    /// Peak price (SOL) seen since entry, per open position — for trailing stops.
+    pub peaks: HashMap<i64, f64>,
+    pub last_entry_ts: Option<i64>,
+    pub last_tick_ts: i64,
+    pub last_error: Option<String>,
+    pub log: VecDeque<AutoLogEntry>,
+}
+
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub journal: Mutex<Journal>,
@@ -102,6 +136,8 @@ pub struct AppState {
     /// Claude API key held in memory only; persisted to `key_path`, never to config/journal.
     pub claude_key: Mutex<Option<String>>,
     pub key_path: PathBuf,
+    /// Auto-pilot runtime (peaks, cooldown, activity log).
+    pub auto: Mutex<AutoRuntime>,
 }
 
 impl AppState {
@@ -138,7 +174,180 @@ impl AppState {
             config_path,
             claude_key: Mutex::new(claude_key),
             key_path,
+            auto: Mutex::new(AutoRuntime::default()),
         })
+    }
+
+    /// Append an entry to the auto-pilot log (capped ring buffer).
+    fn log_auto(&self, kind: &str, message: String) {
+        let mut rt = self.auto.lock().unwrap();
+        rt.log.push_front(AutoLogEntry {
+            ts: chrono::Utc::now().timestamp(),
+            kind: kind.to_string(),
+            message,
+        });
+        while rt.log.len() > 200 {
+            rt.log.pop_back();
+        }
+    }
+
+    /// Auto-pilot status snapshot for the UI.
+    pub fn auto_status(&self) -> AutoStatus {
+        let (enabled, interval_secs) = {
+            let c = self.config.lock().unwrap();
+            (c.auto.enabled, c.auto.interval_secs)
+        };
+        let now = chrono::Utc::now().timestamp();
+        let realized_today = self
+            .journal
+            .lock()
+            .unwrap()
+            .realized_pnl_since(start_of_utc_day(now))
+            .unwrap_or(0.0);
+        let rt = self.auto.lock().unwrap();
+        AutoStatus {
+            enabled,
+            interval_secs,
+            last_tick_ts: rt.last_tick_ts,
+            managed_positions: rt.peaks.len(),
+            realized_today_eur: realized_today,
+            last_error: rt.last_error.clone(),
+            log: rt.log.iter().cloned().collect(),
+        }
+    }
+
+    /// Enable/disable the auto-pilot and persist it. Clears stale runtime state
+    /// when turning off so a later run starts clean.
+    pub fn set_auto_enabled(&self, enabled: bool) -> Result<()> {
+        {
+            let mut c = self.config.lock().unwrap();
+            c.auto.enabled = enabled;
+            c.save(&self.config_path)?;
+        }
+        if enabled {
+            self.log_auto("info", "Auto-Pilot gestartet.".into());
+        } else {
+            self.log_auto("info", "Auto-Pilot gestoppt.".into());
+            let mut rt = self.auto.lock().unwrap();
+            rt.last_error = None;
+        }
+        Ok(())
+    }
+
+    /// Run one auto-pilot iteration: poll price → evaluate → apply risk rules →
+    /// execute entries/exits. Called by the background loop every `interval_secs`.
+    /// Manages open positions **in the tracked token and current environment**.
+    pub async fn auto_step(&self) -> Result<()> {
+        let (auto_cfg, env, style) = {
+            let c = self.config.lock().unwrap();
+            (c.auto.clone(), c.env, c.style)
+        };
+        if !auto_cfg.enabled {
+            return Ok(());
+        }
+
+        // 1. Refresh the tracked token's price (appends a candle).
+        let mv = match self.poll_price().await {
+            Ok(v) => v,
+            Err(e) => {
+                self.auto.lock().unwrap().last_error = Some(e.to_string());
+                return Err(e);
+            }
+        };
+        self.auto.lock().unwrap().last_error = None;
+        let price_sol = mv.last_price_sol;
+        let mint = mv.mint.clone();
+
+        // 2. Evaluate the rule signal on the freshest candles.
+        let candles = self.market.lock().unwrap().candles.clone();
+        let signal = trader_core::strategy::evaluate(&candles, style);
+
+        // 3. Open positions for THIS token + environment become the managed set.
+        let open_positions = {
+            let j = self.journal.lock().unwrap();
+            j.list_positions(Some(trader_core::journal::PositionStatus::Open), 200)?
+        };
+        let mine: Vec<Position> = open_positions
+            .into_iter()
+            .filter(|p| p.token_mint == mint && p.env == env)
+            .collect();
+
+        let now = chrono::Utc::now().timestamp();
+        // Update trailing-stop peaks and build the engine's view.
+        let (engine_open, last_entry_ts) = {
+            let mut rt = self.auto.lock().unwrap();
+            // Drop peaks for positions that are no longer open.
+            let live_ids: std::collections::HashSet<i64> = mine.iter().map(|p| p.id).collect();
+            rt.peaks.retain(|id, _| live_ids.contains(id));
+            let open: Vec<OpenPos> = mine
+                .iter()
+                .map(|p| {
+                    let peak = rt.peaks.entry(p.id).or_insert(p.entry_price_sol);
+                    if price_sol > *peak {
+                        *peak = price_sol;
+                    }
+                    OpenPos {
+                        id: p.id,
+                        entry_price_sol: p.entry_price_sol,
+                        peak_price_sol: *peak,
+                        opened_ts: p.opened_ts,
+                    }
+                })
+                .collect();
+            (open, rt.last_entry_ts)
+        };
+
+        let realized_today = self
+            .journal
+            .lock()
+            .unwrap()
+            .realized_pnl_since(start_of_utc_day(now))
+            .unwrap_or(0.0);
+
+        let input = EngineInput {
+            now,
+            price_sol,
+            action: signal.action,
+            confidence: signal.confidence,
+            open: &engine_open,
+            last_entry_ts,
+            realized_pnl_today_eur: realized_today,
+        };
+        let decisions = autotrader::decide(&auto_cfg, &input);
+
+        self.auto.lock().unwrap().last_tick_ts = now;
+
+        // 4. Execute decisions (exits first, then the optional entry).
+        for d in decisions {
+            match d {
+                autotrader::Decision::Close { id, reason } => match self.close_position(id).await {
+                    Ok(pos) => {
+                        self.auto.lock().unwrap().peaks.remove(&id);
+                        let pnl = pos.pnl_eur.unwrap_or(0.0);
+                        self.log_auto(
+                            "exit",
+                            format!("{} · {} · P/L {:+.2} €", pos.token_symbol, reason, pnl),
+                        );
+                    }
+                    Err(e) => self.log_auto("error", format!("Exit fehlgeschlagen: {e}")),
+                },
+                autotrader::Decision::Open { reason } => match self.open_position().await {
+                    Ok(pos) => {
+                        {
+                            let mut rt = self.auto.lock().unwrap();
+                            rt.last_entry_ts = Some(now);
+                            rt.peaks.insert(pos.id, pos.entry_price_sol);
+                        }
+                        self.log_auto(
+                            "entry",
+                            format!("{} · {} · {:.4} Stück", pos.token_symbol, reason, pos.qty_token),
+                        );
+                    }
+                    Err(e) => self.log_auto("error", format!("Kauf fehlgeschlagen: {e}")),
+                },
+            }
+        }
+        Ok(())
     }
 
     /// Store the Claude API key (in memory + `key_path`). Empty string clears it.
@@ -533,6 +742,11 @@ fn load_wallet(path: &Option<PathBuf>) -> Result<Wallet> {
         .as_ref()
         .ok_or_else(|| Error::Config("Kein Wallet gesetzt — im Setup den Keypair-Pfad eintragen.".into()))?;
     Wallet::load(p)
+}
+
+/// Unix timestamp of 00:00 UTC for the day containing `ts` (for daily P/L).
+fn start_of_utc_day(ts: i64) -> i64 {
+    ts - ts.rem_euclid(86_400)
 }
 
 fn env_label(env: TradingEnv) -> String {

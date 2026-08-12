@@ -50,6 +50,7 @@ async function boot() {
   applyConfigToUI(CONFIG);
   wireEvents();
   await refreshAiStatus();
+  await refreshAutoStatus();
   // Seed a demo series so the cockpit is never empty on first launch.
   await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.0012, volatility: 0.03 } });
   await refreshAll();
@@ -66,11 +67,14 @@ async function boot() {
 
 async function tick() {
   if (document.hidden) return;
+  // In preview (mock) mode there is no backend loop, so drive one auto step
+  // per tick here. With a real backend the Rust background loop owns this.
+  if (IS_MOCK && AUTO_ON) { try { await invoke("auto_step"); } catch (e) { /* logged in status */ } }
   await refreshSignalAndMarket();
   // Keep open-position P/L live as the price moves, and reflect any auto-trades.
   await refreshPositions();
   await refreshStats();
-  if (typeof refreshAutoStatus === "function") await refreshAutoStatus();
+  await refreshAutoStatus();
 }
 
 async function refreshAll() {
@@ -427,6 +431,21 @@ function applyConfigToUI(c) {
   setSeg("modeSeg", "mode", c.mode);
   setSeg("envSeg", "env", c.env);
   updateEnvBadge(c.env);
+  applyAutoToUI(c.auto || {});
+}
+
+// Auto-pilot rules use percent inputs; config stores fractions.
+function applyAutoToUI(a) {
+  $("cfgSl").value = Math.round((a.stop_loss_pct ?? 0.1) * 100);
+  $("cfgTp").value = Math.round((a.take_profit_pct ?? 0.2) * 100);
+  $("cfgTs").value = Math.round((a.trailing_stop_pct ?? 0.08) * 100);
+  $("cfgMaxPos").value = a.max_open_positions ?? 3;
+  $("cfgAutoConf").value = a.min_confidence ?? 0.7;
+  $("cfgCooldown").value = a.cooldown_secs ?? 15;
+  $("cfgMaxHold").value = a.max_hold_secs ?? 0;
+  $("cfgDailyLoss").value = a.daily_loss_limit_eur ?? 0;
+  $("cfgInterval").value = a.interval_secs ?? 3;
+  $("cfgReverse").value = String(a.exit_on_reverse ?? true);
 }
 
 function collectConfig() {
@@ -443,7 +462,26 @@ function collectConfig() {
   if (!CONFIG.ai) CONFIG.ai = {};
   CONFIG.ai.model = $("cfgAiModel").value;
   CONFIG.ai.enabled = $("cfgAiEnabled").value === "true";
+  collectAutoConfig();
   return CONFIG;
+}
+
+// Read the auto-pilot rules from the UI into CONFIG.auto (percent → fraction).
+function collectAutoConfig() {
+  if (!CONFIG.auto) CONFIG.auto = {};
+  const a = CONFIG.auto;
+  a.stop_loss_pct = (parseFloat($("cfgSl").value) || 0) / 100;
+  a.take_profit_pct = (parseFloat($("cfgTp").value) || 0) / 100;
+  a.trailing_stop_pct = (parseFloat($("cfgTs").value) || 0) / 100;
+  a.max_open_positions = parseInt($("cfgMaxPos").value) || 1;
+  a.min_confidence = parseFloat($("cfgAutoConf").value) || 0.7;
+  a.cooldown_secs = parseInt($("cfgCooldown").value) || 0;
+  a.max_hold_secs = parseInt($("cfgMaxHold").value) || 0;
+  a.daily_loss_limit_eur = parseFloat($("cfgDailyLoss").value) || 0;
+  a.interval_secs = Math.min(60, Math.max(1, parseInt($("cfgInterval").value) || 3));
+  a.exit_on_reverse = $("cfgReverse").value === "true";
+  // `enabled` is owned by the start/stop button, not the rules form.
+  if (a.enabled == null) a.enabled = false;
 }
 
 function updateEnvBadge(env) {
@@ -604,11 +642,67 @@ function wireEvents() {
     }
   });
 
+  $("btnAutoSave").addEventListener("click", async () => {
+    await invoke("save_config", { config: collectConfig() });
+    toast("Auto-Regeln gespeichert");
+    await refreshAutoStatus();
+  });
+  $("btnAutoToggle").addEventListener("click", async () => {
+    const turningOn = !AUTO_ON;
+    if (turningOn) {
+      // Persist the current rules first so the engine runs with what's on screen.
+      await invoke("save_config", { config: collectConfig() });
+      const envWarn = isLive()
+        ? "🔴 LIVE-Auto-Pilot: Der Bot handelt AUTOMATISCH mit ECHTEM Geld nach deinen Regeln.\n\n"
+        : "Auto-Pilot im DEMO-Modus (simuliert).\n\n";
+      if (!confirm(envWarn + "Jetzt starten?")) return;
+    }
+    try {
+      await invoke("set_auto_enabled", { enabled: turningOn });
+      await refreshAutoStatus();
+      toast(turningOn ? "🤖 Auto-Pilot aktiv" : "Auto-Pilot gestoppt");
+    } catch (e) { toast(String(e), true); }
+  });
+
   $("btnWatch").addEventListener("click", async () => {
     try {
       const tokens = await invoke("pumpfun_newest", { limit: 15 });
       renderWatchlist(tokens); toast(`${tokens.length} Tokens geladen`);
     } catch (e) { toast(String(e), true); }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// auto-pilot
+// ---------------------------------------------------------------------------
+let AUTO_ON = false;
+
+async function refreshAutoStatus() {
+  let s;
+  try { s = await invoke("auto_status"); } catch (e) { return; }
+  AUTO_ON = !!s.enabled;
+  $("autoLed").classList.toggle("on", AUTO_ON);
+  $("autoStateText").textContent = AUTO_ON ? `aktiv · alle ${s.interval_secs}s` : "gestoppt";
+  $("btnAutoToggle").textContent = AUTO_ON ? "⏸ Auto-Pilot stoppen" : "▶ Auto-Pilot starten";
+  $("btnAutoToggle").className = "btn" + (AUTO_ON ? " sell" : "");
+  $("autoManaged").textContent = s.managed_positions;
+  const today = s.realized_today_eur || 0;
+  setMetric($("autoToday"), eur.format(today), today);
+  if (MARKET) { $("autoTokenLabel").textContent = MARKET.symbol || "aktive Token"; }
+  if (CONFIG) $("autoEnvLabel").textContent = (CONFIG.env || "paper").toUpperCase();
+  renderAutoLog(s.log || []);
+}
+
+function renderAutoLog(log) {
+  const box = $("autoLog");
+  if (!log.length) { box.innerHTML = `<div class="hint">Noch keine Auto-Aktivität.</div>`; return; }
+  box.innerHTML = "";
+  log.forEach((e) => {
+    const row = document.createElement("div");
+    row.className = "row " + esc(e.kind || "info");
+    const t = new Date((e.ts || 0) * 1000).toLocaleTimeString("de-DE");
+    row.innerHTML = `<span class="t">${t}</span><span class="m">${esc(e.message)}</span>`;
+    box.appendChild(row);
   });
 }
 
@@ -734,12 +828,14 @@ const Mock = (() => {
       dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://lite-api.jup.ag", pumpfun_url: "https://frontend-api-v3.pump.fun", wallet_path: null },
       risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7, max_live_trade_sol: 0.5, max_price_impact_pct: 0.15, max_priority_lamports: 2000000 },
       ai: { model: "claude-opus-4-8", enabled: false },
+      auto: { enabled: false, stop_loss_pct: 0.1, take_profit_pct: 0.2, trailing_stop_pct: 0.08, exit_on_reverse: true, max_open_positions: 3, min_confidence: 0.7, cooldown_secs: 15, max_hold_secs: 0, daily_loss_limit_eur: 0, interval_secs: 3 },
       fx_fallback_usd_eur: 0.92,
     },
     aiKey: null,
     candles: [], positions: [], nextId: 1,
     mint: "So11111111111111111111111111111111111111112", symbol: "DEMO", decimals: 9,
     sol_usd: 152.4, usd_eur: 0.92,
+    auto: { peaks: {}, lastEntry: null, lastTick: 0, log: [] },
   };
   const last = () => (state.candles.length ? state.candles[state.candles.length - 1].close : 0);
 
@@ -818,6 +914,59 @@ const Mock = (() => {
 
   const fakeTokens = () => Array.from({ length: 12 }, (_, i) => ({ mint: "Fk" + Math.random().toString(36).slice(2, 12), name: ["Doge", "Pepe", "Wif", "Bonk", "Cat", "Moon"][i % 6] + " " + (i + 1), symbol: ["DOGE", "PEPE", "WIF", "BONK", "CAT", "MOON"][i % 6], usd_market_cap: Math.random() * 500000, created_timestamp: Date.now(), complete: false }));
 
+  // --- mock auto-pilot: mirrors core/src/autotrader.rs decide() ---
+  function autoLog(kind, message) {
+    state.auto.log.unshift({ ts: Math.floor(Date.now() / 1000), kind, message });
+    if (state.auto.log.length > 200) state.auto.log.length = 200;
+  }
+  function startOfDay() { const t = Math.floor(Date.now() / 1000); return t - (t % 86400); }
+  function realizedToday() {
+    const s = startOfDay();
+    return state.positions.filter((p) => p.status === "closed" && (p.closed_ts || 0) >= s).reduce((a, p) => a + (p.pnl_eur || 0), 0);
+  }
+  function autoStep() {
+    const a = state.config.auto;
+    if (!a.enabled) return null;
+    // drift the price so the demo actually trades
+    const price = Math.max(1e-12, last() * (1 + (Math.random() - 0.46) * 0.05));
+    state.candles.push({ ts: Math.floor(Date.now() / 1000), open: last(), high: Math.max(last(), price), low: Math.min(last(), price), close: price, volume: 1000 });
+    const sig = evaluate();
+    const now = Math.floor(Date.now() / 1000);
+    const open = state.positions.filter((p) => p.status === "open" && p.token_mint === state.mint && p.env === state.config.env);
+    // exits
+    open.forEach((p) => {
+      const peak = state.auto.peaks[p.id] = Math.max(state.auto.peaks[p.id] || p.entry_price_sol, price);
+      const change = (price - p.entry_price_sol) / p.entry_price_sol;
+      let reason = null;
+      if (change <= -a.stop_loss_pct) reason = `Stop-Loss: ${(change * 100).toFixed(1)} %`;
+      else if (a.take_profit_pct > 0 && change >= a.take_profit_pct) reason = `Take-Profit: +${(change * 100).toFixed(1)} %`;
+      else if (a.trailing_stop_pct > 0 && price > p.entry_price_sol && (peak - price) / peak >= a.trailing_stop_pct) reason = `Trailing-Stop: −${(((peak - price) / peak) * 100).toFixed(1)} % vom Hoch`;
+      else if (a.max_hold_secs > 0 && now - p.opened_ts >= a.max_hold_secs) reason = `Zeit-Exit`;
+      else if (a.exit_on_reverse && sig.action === "sell" && sig.confidence >= a.min_confidence) reason = `Gegensignal VERKAUF`;
+      if (reason) {
+        const closed = closePos(p.id); delete state.auto.peaks[p.id];
+        autoLog("exit", `${closed.token_symbol} · ${reason} · P/L ${(closed.pnl_eur || 0) >= 0 ? "+" : ""}${(closed.pnl_eur || 0).toFixed(2)} €`);
+      }
+    });
+    // entry
+    const stillOpen = state.positions.filter((p) => p.status === "open" && p.token_mint === state.mint && p.env === state.config.env).length;
+    const killSwitch = a.daily_loss_limit_eur > 0 && realizedToday() <= -a.daily_loss_limit_eur;
+    const cooldownOk = !state.auto.lastEntry || now - state.auto.lastEntry >= a.cooldown_secs;
+    if (!killSwitch && sig.action === "buy" && sig.confidence >= a.min_confidence && stillOpen < a.max_open_positions && cooldownOk) {
+      try { const pos = openPos(); state.auto.lastEntry = now; state.auto.peaks[pos.id] = pos.entry_price_sol; autoLog("entry", `${pos.token_symbol} · Auto-Kauf ${(sig.confidence * 100).toFixed(0)} % · ${pos.qty_token.toFixed(4)} Stück`); }
+      catch (e) { autoLog("error", "Kauf: " + e); }
+    }
+    state.auto.lastTick = now;
+    return null;
+  }
+  function autoStatus() {
+    return {
+      enabled: state.config.auto.enabled, interval_secs: state.config.auto.interval_secs,
+      last_tick_ts: state.auto.lastTick, managed_positions: Object.keys(state.auto.peaks).length,
+      realized_today_eur: realizedToday(), last_error: null, log: state.auto.log.slice(0, 200),
+    };
+  }
+
   return {
     async invoke(cmd, args) {
       switch (cmd) {
@@ -861,6 +1010,9 @@ const Mock = (() => {
         }
         case "wallet_balance": if (!state.config.dex.wallet_path) throw "Kein Wallet gesetzt."; return 2.345;
         case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
+        case "auto_status": return autoStatus();
+        case "set_auto_enabled": state.config.auto.enabled = !!args.enabled; autoLog("info", args.enabled ? "Auto-Pilot gestartet." : "Auto-Pilot gestoppt."); return null;
+        case "auto_step": return autoStep();
         case "set_claude_key": state.aiKey = (args.key || "").trim() || null; return null;
         case "clear_claude_key": state.aiKey = null; return null;
         case "ai_status": return { has_key: !!state.aiKey, model: state.config.ai.model, enabled: state.config.ai.enabled };

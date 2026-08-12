@@ -14,6 +14,7 @@
 //! - [`dex`]         Solana DEX access (Jupiter quotes, pump.fun, wallet, executor)
 
 pub mod ai;
+pub mod autotrader;
 pub mod config;
 pub mod dex;
 pub mod fx;
