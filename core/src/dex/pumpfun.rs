@@ -41,6 +41,7 @@ impl PumpFunClient {
         let resp = self
             .http
             .get(&url)
+            .timeout(std::time::Duration::from_secs(15))
             .query(&[
                 ("offset", "0"),
                 ("limit", &limit.to_string()),

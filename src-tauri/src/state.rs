@@ -112,6 +112,10 @@ impl AppState {
         let journal = Journal::open(&data_dir.join("journal.sqlite"))?;
         let http = reqwest::Client::builder()
             .user_agent("solana-cockpit-trader/0.1")
+            // Fail fast instead of hanging the UI on unreachable hosts; slow
+            // callers (Claude) override this per request.
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let market = Market {
@@ -346,6 +350,13 @@ impl AppState {
         };
         let jup = JupiterClient::new(self.http.clone(), jup_url);
         let price_sol = jup.token_price_sol(&mint, decimals).await?;
+        // When tracking SOL itself the SOL price is 1.0 by definition; refresh
+        // SOL/USD instead so the EUR readout still moves.
+        if mint == mints::SOL {
+            if let Ok(usd) = jup.sol_price_usd().await {
+                self.market.lock().unwrap().sol_usd = usd;
+            }
+        }
         let now = chrono::Utc::now().timestamp();
         {
             let mut m = self.market.lock().unwrap();
@@ -402,6 +413,8 @@ fn status_err(env: TradingEnv, message: String) -> DexStatus {
 
 /// Deterministic-enough synthetic series (seeded LCG) for offline previews.
 pub fn generate_demo_series(opts: &DemoOpts) -> Vec<Candle> {
+    let opts = DemoOpts { points: opts.points.min(5_000), ..opts.clone() };
+    let opts = &opts;
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)

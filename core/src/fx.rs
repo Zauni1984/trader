@@ -41,6 +41,7 @@ pub async fn fetch_usd_eur(client: &reqwest::Client, fallback: f64) -> f64 {
 async fn try_fetch(client: &reqwest::Client) -> crate::Result<f64> {
     let resp: FrankfurterResp = client
         .get("https://api.frankfurter.app/latest?from=USD&to=EUR")
+        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await?
         .error_for_status()?

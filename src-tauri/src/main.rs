@@ -36,7 +36,12 @@ fn get_market(state: tauri::State<'_, AppState>) -> Result<MarketView, String> {
 
 /// Replace the candle buffer (used to load a series or push demo data).
 #[tauri::command]
-fn set_candles(state: tauri::State<'_, AppState>, candles: Vec<Candle>) -> Result<(), String> {
+fn set_candles(state: tauri::State<'_, AppState>, mut candles: Vec<Candle>) -> Result<(), String> {
+    // Keep the in-memory buffer bounded (same cap as poll_price maintains).
+    const MAX: usize = 5_000;
+    if candles.len() > MAX {
+        candles.drain(0..candles.len() - MAX);
+    }
     state.market.lock().unwrap().candles = candles;
     Ok(())
 }

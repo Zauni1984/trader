@@ -26,7 +26,8 @@ impl Default for DexConfig {
             rpc_url: "https://api.mainnet-beta.solana.com".into(),
             // Jupiter's free hosted API (the old quote-api.jup.ag/v6 host is retired).
             jupiter_url: "https://lite-api.jup.ag".into(),
-            pumpfun_url: "https://frontend-api.pump.fun".into(),
+            // pump.fun's current frontend API generation (v3); older hosts are unreliable.
+            pumpfun_url: "https://frontend-api-v3.pump.fun".into(),
             wallet_path: None,
         }
     }
@@ -125,6 +126,12 @@ impl AppConfig {
     fn migrate(&mut self) {
         if self.dex.jupiter_url.contains("quote-api.jup.ag") {
             self.dex.jupiter_url = "https://lite-api.jup.ag".into();
+        }
+        // Old pump.fun hosts (v1/v2) are superseded by v3.
+        if self.dex.pumpfun_url.contains("//frontend-api.pump.fun")
+            || self.dex.pumpfun_url.contains("//frontend-api-v2.pump.fun")
+        {
+            self.dex.pumpfun_url = "https://frontend-api-v3.pump.fun".into();
         }
     }
 

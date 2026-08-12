@@ -149,6 +149,10 @@ impl Journal {
     }
 
     fn migrate(&self) -> Result<()> {
+        // WAL survives crashes better and makes writes cheaper; harmless if
+        // unsupported (e.g. in-memory DBs just ignore it).
+        let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS positions (
@@ -225,6 +229,12 @@ impl Journal {
         let pos = self
             .get_position(id)?
             .ok_or_else(|| crate::Error::Db(rusqlite::Error::QueryReturnedNoRows))?;
+        if pos.status == PositionStatus::Closed {
+            // A second close would overwrite the recorded exit and falsify P/L.
+            return Err(crate::Error::Config(format!(
+                "Position {id} ist bereits geschlossen."
+            )));
+        }
 
         let pnl_eur = exit_value_eur - pos.entry_value_eur - pos.entry_fee_eur - exit_fee_eur;
         let pnl_pct = if pos.entry_value_eur.abs() > f64::EPSILON {
@@ -438,6 +448,20 @@ mod tests {
         let s = j.stats().unwrap();
         assert_eq!(s.losses, 1);
         assert_eq!(s.win_rate, 0.0);
+    }
+
+    #[test]
+    fn double_close_is_rejected() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = j.open_position(&sample(TradingEnv::Paper)).unwrap();
+        j.close_position(id, 1_700_000_600, 0.00015, 30.0, 0.30, 155.0, None)
+            .unwrap();
+        // Second close must fail and leave the recorded P/L untouched.
+        assert!(j
+            .close_position(id, 1_700_000_700, 0.00005, 5.0, 0.10, 150.0, None)
+            .is_err());
+        let pos = j.get_position(id).unwrap().unwrap();
+        assert!((pos.pnl_eur.unwrap() - 9.50).abs() < 1e-9);
     }
 
     #[test]

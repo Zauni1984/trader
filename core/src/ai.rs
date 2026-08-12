@@ -74,6 +74,8 @@ impl ClaudeClient {
         let resp = self
             .http
             .post(API_URL)
+            // Claude may think for a while — allow more than the client default.
+            .timeout(std::time::Duration::from_secs(120))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")

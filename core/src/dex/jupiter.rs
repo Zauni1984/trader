@@ -51,6 +51,7 @@ impl JupiterClient {
         let resp = self
             .http
             .get(&url)
+            .timeout(std::time::Duration::from_secs(15))
             .query(&[
                 ("inputMint", input_mint),
                 ("outputMint", output_mint),
@@ -86,6 +87,10 @@ impl JupiterClient {
     /// Price of one whole token in SOL, given the token's decimals.
     /// Derived from a `10^decimals` token → SOL quote.
     pub async fn token_price_sol(&self, mint: &str, decimals: u8) -> Result<f64> {
+        // SOL priced in SOL is 1 by definition — Jupiter rejects same-mint quotes.
+        if mint == mints::SOL {
+            return Ok(1.0);
+        }
         let one_token = 10u64.checked_pow(decimals as u32).unwrap_or(1);
         let q = self.quote(mint, mints::SOL, one_token, 50).await?;
         let out: f64 = q

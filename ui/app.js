@@ -14,6 +14,16 @@ async function invoke(cmd, args) {
   return Mock.invoke(cmd, args || {});
 }
 
+/* Escape untrusted strings before inserting into innerHTML. Token names and
+ * symbols come from external APIs (pump.fun) and are attacker-controlled —
+ * without this, a token named "<img onerror=…>" would execute in the WebView
+ * and could drive the Tauri IPC bridge. */
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
 const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 const num = (v, d = 2) => (v == null || isNaN(v) ? "–" : Number(v).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const $ = (id) => document.getElementById(id);
@@ -145,7 +155,7 @@ function renderPositions(list) {
     const close = p.status === "open" ? `<button class="btn sell" style="padding:5px 10px;font-size:11px" data-close="${p.id}">Schließen</button>` : "";
     tr.innerHTML = `
       <td>${time}</td>
-      <td>${p.token_symbol}</td>
+      <td>${esc(p.token_symbol)}</td>
       <td><span class="tag ${p.status}">${p.status === "open" ? "OFFEN" : "ZU"}</span></td>
       <td>${num(p.qty_token, 2)}</td>
       <td>${eur.format(p.entry_value_eur)}</td>
@@ -430,8 +440,8 @@ function renderWatchlist(tokens) {
   tokens.forEach((t) => {
     const row = document.createElement("div");
     row.className = "token-row";
-    row.innerHTML = `<div><div class="name">${t.symbol || "?"} · ${t.name || ""}</div>
-      <div class="mint">${(t.mint || "").slice(0, 10)}…</div></div>
+    row.innerHTML = `<div><div class="name">${esc(t.symbol) || "?"} · ${esc(t.name)}</div>
+      <div class="mint">${esc((t.mint || "").slice(0, 10))}…</div></div>
       <div class="mc">$${num(t.usd_market_cap, 0)}</div>`;
     box.appendChild(row);
   });
@@ -507,7 +517,8 @@ const Mock = (() => {
     const snap = { price };
     if (closes.length < 25) return { action: "hold", confidence: 0, reasons: ["Zu wenig Daten – Demo laden."], indicators: snap };
     const rsi = rsiJS(closes, 14), ef = emaJS(closes, 9).at(-1), es = emaJS(closes, 21).at(-1);
-    const macdArr = emaJS(closes, 12).map((v, i) => (v != null && emaJS(closes, 26)[i] != null ? v - emaJS(closes, 26)[i] : null));
+    const ema12 = emaJS(closes, 12), ema26 = emaJS(closes, 26);
+    const macdArr = ema12.map((v, i) => (v != null && ema26[i] != null ? v - ema26[i] : null));
     const macdLine = macdArr.at(-1);
     const sigLine = emaJS(macdArr.filter((v) => v != null), 9).at(-1);
     const hist = macdLine != null && sigLine != null ? macdLine - sigLine : 0;
