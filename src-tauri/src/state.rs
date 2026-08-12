@@ -8,7 +8,9 @@ use trader_core::ai::{AiContext, AiRecommendation, ClaudeClient};
 use trader_core::config::AppConfig;
 use trader_core::dex::executor::{Executor, FeeModel};
 use trader_core::dex::jupiter::JupiterClient;
+use trader_core::dex::live::{self, LiveExecutor};
 use trader_core::dex::pumpfun::{PumpFunClient, PumpToken};
+use trader_core::dex::rpc::RpcClient;
 use trader_core::dex::wallet::Wallet;
 use trader_core::journal::{Journal, NewPosition, Position};
 use trader_core::models::{mints, Candle, TradeStyle, TradingEnv};
@@ -66,6 +68,8 @@ pub struct AiStatus {
 pub struct DexStatus {
     pub connected: bool,
     pub wallet_address: Option<String>,
+    /// Live wallet balance in SOL (None if no wallet or lookup failed).
+    pub sol_balance: Option<f64>,
     pub sol_usd: f64,
     pub usd_eur: f64,
     pub env: String,
@@ -217,23 +221,107 @@ impl AppState {
         FeeModel { swap_fee_bps: 100, priority_fee_sol }
     }
 
-    /// Open a position at the latest price using configured sizing.
-    pub fn open_position(&self) -> Result<Position> {
-        let (env, style, size_sol, slippage_bps) = {
+    /// Set the token traded/tracked (needed for live trading a specific mint).
+    /// Clears the candle buffer when the mint changes (different price scale).
+    pub fn set_token(&self, mint: String, symbol: String, decimals: u8) {
+        let mut m = self.market.lock().unwrap();
+        if m.mint != mint {
+            m.candles.clear();
+        }
+        m.mint = mint;
+        m.symbol = symbol;
+        m.decimals = decimals;
+    }
+
+    /// Live wallet SOL balance (requires a configured keypair).
+    pub async fn wallet_balance(&self) -> Result<f64> {
+        let (rpc_url, wallet_path) = {
             let c = self.config.lock().unwrap();
-            (c.env, c.style, c.risk.trade_size_sol, c.risk.slippage_bps)
+            (c.dex.rpc_url.clone(), c.dex.wallet_path.clone())
         };
-        let (price_sol, sol_usd, usd_eur, mint, symbol) = {
+        let wallet = load_wallet(&wallet_path)?;
+        let rpc = RpcClient::new(self.http.clone(), rpc_url);
+        Ok(rpc.get_balance(&wallet.address()).await? as f64 / 1e9)
+    }
+
+    /// Refresh SOL/USD if we don't have it yet (needed for EUR accounting).
+    async fn ensure_sol_usd(&self, jup_url: &str, current: f64) -> f64 {
+        if current > 0.0 {
+            return current;
+        }
+        if let Ok(p) = JupiterClient::new(self.http.clone(), jup_url.to_string())
+            .sol_price_usd()
+            .await
+        {
+            self.market.lock().unwrap().sol_usd = p;
+            return p;
+        }
+        current
+    }
+
+    /// Open a position at the latest price (paper) or via a real swap (live).
+    pub async fn open_position(&self) -> Result<Position> {
+        let (env, style, size_sol, slippage_bps, jup_url, rpc_url, wallet_path, risk) = {
+            let c = self.config.lock().unwrap();
+            (
+                c.env,
+                c.style,
+                c.risk.trade_size_sol,
+                c.risk.slippage_bps,
+                c.dex.jupiter_url.clone(),
+                c.dex.rpc_url.clone(),
+                c.dex.wallet_path.clone(),
+                c.risk.clone(),
+            )
+        };
+        let (price_sol, sol_usd0, usd_eur, mint, symbol, decimals) = {
             let m = self.market.lock().unwrap();
-            let price = m
-                .last_price_sol()
-                .ok_or_else(|| Error::Dex("Noch keine Preisdaten – erst Markt abfragen.".into()))?;
-            (price, m.sol_usd.max(0.0), m.usd_eur, m.mint.clone(), m.symbol.clone())
+            (
+                m.last_price_sol().unwrap_or(0.0),
+                m.sol_usd.max(0.0),
+                m.usd_eur,
+                m.mint.clone(),
+                m.symbol.clone(),
+                m.decimals,
+            )
         };
 
-        let executor = Executor::new(env, slippage_bps, self.fee_model());
-        let fill = executor.execute_buy(price_sol, size_sol)?;
+        let fill = match env {
+            TradingEnv::Paper => {
+                if price_sol <= 0.0 {
+                    return Err(Error::Dex("Noch keine Preisdaten – erst Markt abfragen.".into()));
+                }
+                Executor::new(env, slippage_bps, self.fee_model()).simulate_buy(price_sol, size_sol)
+            }
+            TradingEnv::Live => {
+                if size_sol > risk.max_live_trade_sol {
+                    return Err(Error::Config(format!(
+                        "Live-Ordergröße {size_sol} SOL überschreitet das Limit {} SOL.",
+                        risk.max_live_trade_sol
+                    )));
+                }
+                if mint == mints::SOL {
+                    return Err(Error::Config(
+                        "Für Live-Handel bitte zuerst ein Token (Mint) im Setup wählen.".into(),
+                    ));
+                }
+                let wallet = load_wallet(&wallet_path)?;
+                let jup = JupiterClient::new(self.http.clone(), jup_url.clone());
+                let rpc = RpcClient::new(self.http.clone(), rpc_url);
+                let exec = LiveExecutor {
+                    jup: &jup,
+                    rpc: &rpc,
+                    wallet: &wallet,
+                    slippage_bps,
+                    max_priority_lamports: risk.max_priority_lamports,
+                    max_price_impact: risk.max_price_impact_pct,
+                };
+                let size_lamports = live::to_base_units(size_sol, 9);
+                exec.buy(&mint, decimals, size_lamports).await?
+            }
+        };
 
+        let sol_usd = self.ensure_sol_usd(&jup_url, sol_usd0).await;
         let entry_value_eur = fill.sol_amount * sol_usd * usd_eur;
         let entry_fee_eur = fill.fee_sol * sol_usd * usd_eur;
         let now = chrono::Utc::now().timestamp();
@@ -244,6 +332,7 @@ impl AppState {
             style,
             token_mint: mint,
             token_symbol: symbol,
+            token_decimals: decimals,
             qty_token: fill.qty_token,
             entry_price_sol: fill.price_sol,
             entry_value_eur,
@@ -258,28 +347,55 @@ impl AppState {
             .ok_or_else(|| Error::Dex("Position konnte nicht gelesen werden".into()))
     }
 
-    /// Close a position at the latest price.
-    pub fn close_position(&self, id: i64) -> Result<Position> {
-        let (env, slippage_bps) = {
+    /// Close a position — **in the environment it was opened in** (a paper
+    /// position is always simulated; a live position always swaps on-chain).
+    pub async fn close_position(&self, id: i64) -> Result<Position> {
+        let (slippage_bps, jup_url, rpc_url, wallet_path, risk) = {
             let c = self.config.lock().unwrap();
-            (c.env, c.risk.slippage_bps)
+            (
+                c.risk.slippage_bps,
+                c.dex.jupiter_url.clone(),
+                c.dex.rpc_url.clone(),
+                c.dex.wallet_path.clone(),
+                c.risk.clone(),
+            )
         };
         let pos = {
             let j = self.journal.lock().unwrap();
             j.get_position(id)?
                 .ok_or_else(|| Error::Dex("Position nicht gefunden".into()))?
         };
-        let (price_sol, sol_usd, usd_eur) = {
+        let (price_sol, sol_usd0, usd_eur) = {
             let m = self.market.lock().unwrap();
-            let price = m
-                .last_price_sol()
-                .ok_or_else(|| Error::Dex("Noch keine Preisdaten – erst Markt abfragen.".into()))?;
-            (price, m.sol_usd.max(0.0), m.usd_eur)
+            (m.last_price_sol().unwrap_or(0.0), m.sol_usd.max(0.0), m.usd_eur)
         };
 
-        let executor = Executor::new(env, slippage_bps, self.fee_model());
-        let fill = executor.execute_sell(price_sol, pos.qty_token)?;
+        let fill = match pos.env {
+            TradingEnv::Paper => {
+                if price_sol <= 0.0 {
+                    return Err(Error::Dex("Noch keine Preisdaten – erst Markt abfragen.".into()));
+                }
+                Executor::new(pos.env, slippage_bps, self.fee_model())
+                    .simulate_sell(price_sol, pos.qty_token)
+            }
+            TradingEnv::Live => {
+                let wallet = load_wallet(&wallet_path)?;
+                let jup = JupiterClient::new(self.http.clone(), jup_url.clone());
+                let rpc = RpcClient::new(self.http.clone(), rpc_url);
+                let exec = LiveExecutor {
+                    jup: &jup,
+                    rpc: &rpc,
+                    wallet: &wallet,
+                    slippage_bps,
+                    max_priority_lamports: risk.max_priority_lamports,
+                    max_price_impact: risk.max_price_impact_pct,
+                };
+                let qty_base = live::to_base_units(pos.qty_token, pos.token_decimals);
+                exec.sell(&pos.token_mint, pos.token_decimals, qty_base).await?
+            }
+        };
 
+        let sol_usd = self.ensure_sol_usd(&jup_url, sol_usd0).await;
         let exit_value_eur = fill.sol_amount * sol_usd * usd_eur;
         let exit_fee_eur = fill.fee_sol * sol_usd * usd_eur;
         let now = chrono::Utc::now().timestamp();
@@ -298,10 +414,11 @@ impl AppState {
 
     /// Refresh the DEX status: wallet address, live SOL price, FX rate.
     pub async fn refresh_dex_status(&self) -> Result<DexStatus> {
-        let (jup_url, wallet_path, env, fx_fallback) = {
+        let (jup_url, rpc_url, wallet_path, env, fx_fallback) = {
             let c = self.config.lock().unwrap();
             (
                 c.dex.jupiter_url.clone(),
+                c.dex.rpc_url.clone(),
                 c.dex.wallet_path.clone(),
                 c.env,
                 c.fx_fallback_usd_eur,
@@ -314,6 +431,16 @@ impl AppState {
                 Ok(w) => Some(w.address()),
                 Err(e) => return Ok(status_err(env, format!("Wallet-Fehler: {e}"))),
             },
+            None => None,
+        };
+
+        // Best-effort live balance lookup (does not fail the whole status).
+        let sol_balance = match &wallet_address {
+            Some(addr) => RpcClient::new(self.http.clone(), rpc_url)
+                .get_balance(addr)
+                .await
+                .ok()
+                .map(|l| l as f64 / 1e9),
             None => None,
         };
 
@@ -331,6 +458,7 @@ impl AppState {
                 Ok(DexStatus {
                     connected: true,
                     wallet_address,
+                    sol_balance,
                     sol_usd: price,
                     usd_eur,
                     env: env_label(env),
@@ -385,6 +513,14 @@ impl AppState {
     }
 }
 
+/// Load the configured keypair, or a clear error if none is set.
+fn load_wallet(path: &Option<PathBuf>) -> Result<Wallet> {
+    let p = path
+        .as_ref()
+        .ok_or_else(|| Error::Config("Kein Wallet gesetzt — im Setup den Keypair-Pfad eintragen.".into()))?;
+    Wallet::load(p)
+}
+
 fn env_label(env: TradingEnv) -> String {
     match env {
         TradingEnv::Paper => "paper".into(),
@@ -404,6 +540,7 @@ fn status_err(env: TradingEnv, message: String) -> DexStatus {
     DexStatus {
         connected: false,
         wallet_address: None,
+        sol_balance: None,
         sol_usd: 0.0,
         usd_eur: 0.0,
         env: env_label(env),

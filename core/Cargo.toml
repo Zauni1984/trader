@@ -19,6 +19,8 @@ reqwest = { workspace = true }
 tokio = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 bs58 = "0.5"
+base64 = "0.22"
+ed25519-dalek = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

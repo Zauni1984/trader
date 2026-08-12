@@ -40,6 +40,8 @@ pub struct NewPosition {
     pub style: TradeStyle,
     pub token_mint: String,
     pub token_symbol: String,
+    /// Token mint decimals — needed to size the sell order on close.
+    pub token_decimals: u8,
     pub qty_token: f64,
     /// Entry price in SOL per token.
     pub entry_price_sol: f64,
@@ -64,6 +66,7 @@ pub struct Position {
     pub style: TradeStyle,
     pub token_mint: String,
     pub token_symbol: String,
+    pub token_decimals: u8,
     pub qty_token: f64,
     pub entry_price_sol: f64,
     pub entry_value_eur: f64,
@@ -163,6 +166,7 @@ impl Journal {
                 style           TEXT NOT NULL,
                 token_mint      TEXT NOT NULL,
                 token_symbol    TEXT NOT NULL,
+                token_decimals  INTEGER NOT NULL DEFAULT 9,
                 qty_token       REAL NOT NULL,
                 entry_price_sol REAL NOT NULL,
                 entry_value_eur REAL NOT NULL,
@@ -183,6 +187,12 @@ impl Journal {
             CREATE INDEX IF NOT EXISTS idx_positions_opened ON positions(opened_ts);
             "#,
         )?;
+        // Add columns introduced after v1 for databases created earlier.
+        // Errors ("duplicate column name") are expected on fresh DBs — ignore.
+        let _ = self.conn.execute(
+            "ALTER TABLE positions ADD COLUMN token_decimals INTEGER NOT NULL DEFAULT 9",
+            [],
+        );
         Ok(())
     }
 
@@ -190,16 +200,17 @@ impl Journal {
     pub fn open_position(&self, p: &NewPosition) -> Result<i64> {
         self.conn.execute(
             r#"INSERT INTO positions
-                (opened_ts, env, style, token_mint, token_symbol, qty_token,
+                (opened_ts, env, style, token_mint, token_symbol, token_decimals, qty_token,
                  entry_price_sol, entry_value_eur, entry_fee_eur, sol_usd_entry,
                  usd_eur, status, entry_tx)
-               VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'open',?12)"#,
+               VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'open',?13)"#,
             params![
                 p.opened_ts,
                 env_str(p.env),
                 style_str(p.style),
                 p.token_mint,
                 p.token_symbol,
+                p.token_decimals,
                 p.qty_token,
                 p.entry_price_sol,
                 p.entry_value_eur,
@@ -368,6 +379,7 @@ fn row_to_position(row: &rusqlite::Row) -> rusqlite::Result<Position> {
         style: style_from(&style),
         token_mint: row.get("token_mint")?,
         token_symbol: row.get("token_symbol")?,
+        token_decimals: row.get("token_decimals")?,
         qty_token: row.get("qty_token")?,
         entry_price_sol: row.get("entry_price_sol")?,
         entry_value_eur: row.get("entry_value_eur")?,
@@ -397,6 +409,7 @@ mod tests {
             style: TradeStyle::Scalping,
             token_mint: "MintX".into(),
             token_symbol: "PEPE".into(),
+            token_decimals: 6,
             qty_token: 1000.0,
             entry_price_sol: 0.0001,
             entry_value_eur: 20.0,

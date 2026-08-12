@@ -50,6 +50,26 @@ pub struct RiskConfig {
     pub max_open_positions: u32,
     /// Minimum signal confidence required to auto-execute (0.0–1.0).
     pub min_auto_confidence: f64,
+    /// Hard cap on a single **live** order size, in SOL. Live orders above this
+    /// are rejected — a blast-radius limit for real funds.
+    #[serde(default = "default_max_live_trade_sol")]
+    pub max_live_trade_sol: f64,
+    /// Reject live swaps whose quoted price impact exceeds this fraction.
+    #[serde(default = "default_max_price_impact")]
+    pub max_price_impact_pct: f64,
+    /// Max priority fee per live tx, in lamports (higher = faster inclusion).
+    #[serde(default = "default_max_priority_lamports")]
+    pub max_priority_lamports: u64,
+}
+
+fn default_max_live_trade_sol() -> f64 {
+    0.5
+}
+fn default_max_price_impact() -> f64 {
+    0.15
+}
+fn default_max_priority_lamports() -> u64 {
+    2_000_000
 }
 
 impl Default for RiskConfig {
@@ -62,6 +82,9 @@ impl Default for RiskConfig {
             stop_loss_pct: 0.10,
             max_open_positions: 3,
             min_auto_confidence: 0.7,
+            max_live_trade_sol: default_max_live_trade_sol(),
+            max_price_impact_pct: default_max_price_impact(),
+            max_priority_lamports: default_max_priority_lamports(),
         }
     }
 }

@@ -191,4 +191,13 @@ input:focus, select:focus { outline: none; border-color: var(--border-glow); box
   background: rgba(255,180,84,0.08); border: 1px dashed rgba(255,180,84,0.3);
   border-radius: 10px; padding: 6px; margin-bottom: 14px;
 }
+.live-banner {
+  text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #fff;
+  background: linear-gradient(90deg, rgba(255,84,112,0.25), rgba(255,84,112,0.12));
+  border: 1px solid var(--red); box-shadow: 0 0 18px rgba(255,84,112,0.25);
+  border-radius: 10px; padding: 9px; margin-bottom: 14px; animation: pulse 2.5s infinite;
+}
+.seg.env button[data-env="live"].active { background: linear-gradient(180deg, rgba(255,84,112,0.28), rgba(255,84,112,0.1)); color: var(--red); text-shadow: 0 0 8px rgba(255,84,112,0.6); }
+.token-row { cursor: pointer; }
+.token-row:hover { background: rgba(53,224,200,0.06); }
 .hidden { display: none !important; }

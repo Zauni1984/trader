@@ -6,10 +6,11 @@ Die App liefert Handels­empfehlungen aus technischen Indikatoren und kann Trade
 Wunsch automatisiert ausführen. Alle Trades werden inklusive **Gebühren und
 Gewinn/Verlust in Euro** aufgezeichnet.
 
-> ⚠️ **Sicherheit zuerst:** Standardmäßig läuft alles im **Paper-Modus** (simuliert).
-> Live-Ausführung mit echtem Geld ist bewusst hinter einem klar markierten Sicherheits-Seam
-> gesperrt (siehe [Roadmap](#roadmap--live-trading-aktivieren)). Trading mit Memecoins ist
-> hochriskant – nur ~10 % der Sniping-Strategien sind laut Marktdaten nachhaltig profitabel.
+> ⚠️ **Sicherheit zuerst:** Standardmäßig läuft alles im **Demo-/Paper-Modus** (simuliert).
+> Der **Live-Modus** führt echte On-Chain-Swaps mit echtem Geld aus — jederzeit per Umschalter
+> zwischen Demo und Live wechselbar, mit mehreren Schutzschichten (siehe
+> [Live-Trading](#live-trading-echte-on-chain-swaps)). Trading mit Memecoins ist hochriskant –
+> nur ~10 % der Sniping-Strategien sind laut Marktdaten nachhaltig profitabel.
 
 ![Cockpit](docs/cockpit.png)
 
@@ -32,7 +33,8 @@ Gewinn/Verlust in Euro** aufgezeichnet.
   P/L in Euro; Aggregatstatistiken (Trefferquote, Gebühren gesamt, offene Positionen).
 - **DEX-Anbindung**: Live-SOL-Preis und Token-Preise via Jupiter, pump.fun-Watchlist der
   neuesten Tokens, USD→EUR-Umrechnung via EZB-Kurs (Frankfurter API).
-- **Paper-Trading** vollständig funktionsfähig – ohne Wallet, ohne Netzwerk.
+- **Demo- (Paper-) und Live-Handel** per Umschalter: Demo simuliert Fills; Live führt echte
+  On-Chain-Swaps über Jupiter aus (signiert lokal, gesendet via RPC).
 
 ## Projektstruktur
 
@@ -118,6 +120,32 @@ Der Key wird lokal in `claude_key.txt` (App-Config-Ordner) mit `chmod 600` gespe
 Anthropic-SDK, daher spricht die App die **Messages-API direkt über HTTPS** an und nutzt
 **Structured Outputs** für garantiert parsbares JSON.
 
+## Live-Trading (echte On-Chain-Swaps)
+
+Der **Demo/Live-Umschalter** oben rechts wechselt jederzeit zwischen simuliertem und echtem
+Handel. Der Live-Pfad ist vollständig implementiert:
+
+1. **Quote** von Jupiter (`/swap/v1/quote`),
+2. **Swap-Transaktion** bauen (`/swap/v1/swap`),
+3. **Signieren** mit deinem Wallet (ed25519 über die Transaktions-Nachricht),
+4. **Senden** via RPC `sendTransaction` und **Bestätigung** via `getSignatureStatuses`.
+
+Voraussetzungen im Setup: **Wallet-Keypair-Datei** (`solana-keygen`-Format) und ein **aktives
+Token** (Mint + Decimals; per Klick aus der pump.fun-Watchlist übernehmbar).
+
+**Sicherheits-Gates (mehrschichtig):**
+- **Ordergrößen-Limit** (`max_live_trade_sol`, Standard 0,5 SOL) — Blast-Radius-Begrenzung.
+- **Preis-Impact-Schutz** (`max_price_impact_pct`, Standard 15 %) — bricht schlechte Routen ab.
+- **Fee-Payer-Prüfung** — signiert nur, wenn deine Wallet Konto 0 der Transaktion ist (kann nie
+  zum Signieren einer fremden Transaktion verleitet werden).
+- **Keypair-Konsistenzprüfung** beim Laden (Pubkey muss zum Seed passen).
+- **Einzelbestätigung** pro Live-Order in der UI.
+- Positionen werden **in ihrer eigenen Umgebung** geschlossen (eine Demo-Position bleibt immer
+  simuliert, auch wenn gerade Live aktiv ist).
+
+> Der latenzkritische Pfad läuft weiterhin auf dem Desktop. Für kompetitives Sniping empfiehlt
+> sich später ein server­naher RPC/Jito-Aufbau — die Architektur ist dafür vorbereitet.
+
 ## Sicherheit
 
 - Der **Secret-Key verlässt niemals den Prozess** und wird nie in Config oder Journal
@@ -125,23 +153,16 @@ Anthropic-SDK, daher spricht die App die **Messages-API direkt über HTTPS** an 
   gespeichert.
 - `.gitignore` schließt `*.keypair`, `*.wallet`, `wallet.json`, `secrets.json`,
   `claude_key.txt`, `.env` aus.
-- **Live-Ausführung ist gesperrt**, bis der Signatur-Pfad geprüft und freigeschaltet wurde.
+- **Live-Ausführung** ist implementiert und hinter den oben genannten Gates abgesichert;
+  Standard bleibt der **Demo-Modus**.
 
-## Roadmap / Live-Trading aktivieren
+## Realismus-Check & nächste Schritte
 
-Der Paper-Pfad ist vollständig. Für echtes On-Chain-Trading sind noch klar abgegrenzte
-Schritte offen (jeweils an einer einzigen Stelle isoliert):
-
-1. **`core/src/dex/wallet.rs::sign_message`** – ed25519-Signatur über die serialisierte
-   Transaktions-Message implementieren (z. B. via `ed25519-dalek`).
-2. **`core/src/dex/executor.rs`** – im `Live`-Zweig eine Jupiter-`/v6/swap`-Transaktion
-   holen, mit der Wallet signieren und via RPC `sendTransaction` senden.
-3. Optional: Jito-Bundles / Priority-Fees / dedizierter RPC für niedrige Latenz.
-
-> **Realismus-Check:** Für kompetitives Solana-Sniping ist ein Desktop-PC latenzmäßig
-> selten schnell genug – die Konkurrenz läuft auf Servern neben den Validatoren. Diese App
-> eignet sich hervorragend als Steuer-/Monitoring-Cockpit; die latenzkritische Ausführung
-> kann später auf einen gut angebundenen Server ausgelagert werden.
+Der latenzkritische Pfad läuft aktuell auf dem Desktop. Für **kompetitives Sniping** ist ein
+Desktop-PC oft nicht schnell genug – die Konkurrenz läuft auf Servern neben den Validatoren.
+Mögliche Ausbaustufen: **Jito-Bundles**, dedizierter/servernaher RPC, Auto-Modus mit
+Claude-Bestätigungsschwelle. Vor produktivem Live-Einsatz mit größeren Beträgen empfiehlt sich
+ein unabhängiges Sicherheits-Audit des Signatur- und Sendepfads.
 
 ## Lizenz
 

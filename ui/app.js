@@ -51,6 +51,11 @@ async function boot() {
   // Seed a demo series so the cockpit is never empty on first launch.
   await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.0012, volatility: 0.03 } });
   await refreshAll();
+  // Reflect the tracked token in the setup fields.
+  if (MARKET) {
+    $("cfgTokenMint").value = MARKET.mint || "";
+    $("cfgTokenSym").value = MARKET.symbol || "";
+  }
   // Gentle live loop (only meaningful with a backend; harmless in mock).
   setInterval(tick, 4000);
 }
@@ -152,7 +157,7 @@ function renderPositions(list) {
     const pnl = p.pnl_eur;
     const pnlCell = pnl == null ? "–" : `<span style="color:${pnl >= 0 ? "var(--green)" : "var(--red)"}">${eur.format(pnl)}</span>`;
     const fee = (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0);
-    const close = p.status === "open" ? `<button class="btn sell" style="padding:5px 10px;font-size:11px" data-close="${p.id}">Schließen</button>` : "";
+    const close = p.status === "open" ? `<button class="btn sell" style="padding:5px 10px;font-size:11px" data-close="${p.id}" data-env="${esc(p.env)}" data-qty="${num(p.qty_token, 0)}" data-sym="${esc(p.token_symbol)}">Schließen</button>` : "";
     tr.innerHTML = `
       <td>${time}</td>
       <td>${esc(p.token_symbol)}</td>
@@ -166,12 +171,15 @@ function renderPositions(list) {
   });
   body.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", async () => {
+      if (b.dataset.env === "live" && !confirmLive("VERKAUF", `${b.dataset.qty} ${b.dataset.sym}`)) return;
+      b.disabled = true;
       try {
         await invoke("close_position", { id: Number(b.dataset.close) });
         toast("Position geschlossen");
         await refreshAll();
       } catch (e) {
         toast(String(e), true);
+        b.disabled = false;
       }
     })
   );
@@ -295,8 +303,11 @@ function applyConfigToUI(c) {
   $("cfgSize").value = c.risk.trade_size_sol;
   $("cfgSlip").value = c.risk.slippage_bps;
   $("cfgConf").value = c.risk.min_auto_confidence;
+  $("cfgMaxLive").value = c.risk.max_live_trade_sol ?? 0.5;
+  $("cfgMaxImpact").value = c.risk.max_price_impact_pct ?? 0.15;
   setSeg("styleSeg", "style", c.style);
   setSeg("modeSeg", "mode", c.mode);
+  setSeg("envSeg", "env", c.env);
   updateEnvBadge(c.env);
 }
 
@@ -309,6 +320,8 @@ function collectConfig() {
   CONFIG.risk.trade_size_sol = parseFloat($("cfgSize").value) || 0.1;
   CONFIG.risk.slippage_bps = parseInt($("cfgSlip").value) || 100;
   CONFIG.risk.min_auto_confidence = parseFloat($("cfgConf").value) || 0.7;
+  CONFIG.risk.max_live_trade_sol = parseFloat($("cfgMaxLive").value) || 0.5;
+  CONFIG.risk.max_price_impact_pct = parseFloat($("cfgMaxImpact").value) || 0.15;
   if (!CONFIG.ai) CONFIG.ai = {};
   CONFIG.ai.model = $("cfgAiModel").value;
   CONFIG.ai.enabled = $("cfgAiEnabled").value === "true";
@@ -319,6 +332,16 @@ function updateEnvBadge(env) {
   const b = $("envBadge");
   b.textContent = env.toUpperCase();
   b.className = "badge " + env;
+  $("liveBanner").classList.toggle("hidden", env !== "live");
+  setSeg("envSeg", "env", env);
+}
+
+const isLive = () => CONFIG && CONFIG.env === "live";
+
+/* Ask for explicit confirmation before any real on-chain trade. */
+function confirmLive(action, detail) {
+  if (!isLive()) return true;
+  return confirm(`🔴 LIVE ${action}: ${detail}\n\nDies führt einen ECHTEN On-Chain-Swap mit echtem Geld aus.\n\nWirklich ausführen?`);
 }
 
 function setSeg(segId, attr, value) {
@@ -345,6 +368,33 @@ function wireEvents() {
       toast(`Modus: ${CONFIG.mode === "auto" ? "Automatisch" : "Empfehlung"}`);
     })
   );
+  document.querySelectorAll("#envSeg button").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const target = b.dataset.env;
+      if (target === CONFIG.env) return;
+      if (target === "live") {
+        const ok = confirm(
+          "LIVE-MODUS aktivieren?\n\nTrades verwenden dann ECHTES Geld auf der Solana-Blockchain. " +
+          "Voraussetzung: Wallet-Keypair und aktives Token im Setup gesetzt. Jede Order wird zusätzlich einzeln bestätigt.\n\nFortfahren?"
+        );
+        if (!ok) { setSeg("envSeg", "env", CONFIG.env); return; }
+      }
+      CONFIG.env = target;
+      $("cfgEnv").value = target;
+      updateEnvBadge(target);
+      await invoke("save_config", { config: collectConfig() });
+      toast(target === "live" ? "🔴 LIVE-Modus aktiv" : "Demo-Modus aktiv");
+    })
+  );
+  $("btnSetToken").addEventListener("click", async () => {
+    const mint = $("cfgTokenMint").value.trim();
+    const symbol = $("cfgTokenSym").value.trim() || "TOKEN";
+    const decimals = parseInt($("cfgTokenDec").value) || 6;
+    if (!mint) { toast("Bitte Token-Mint eintragen", true); return; }
+    await invoke("set_token", { mint, symbol, decimals });
+    toast(`Aktives Token: ${symbol}`);
+    await refreshAll();
+  });
 
   $("btnDemo").addEventListener("click", async () => {
     await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.001, volatility: 0.035 } });
@@ -355,12 +405,16 @@ function wireEvents() {
     catch (e) { toast(String(e), true); }
   });
   $("btnBuy").addEventListener("click", async () => {
-    try { const p = await invoke("paper_buy"); toast(`Gekauft: ${num(p.qty_token, 0)} ${p.token_symbol}`); await refreshAll(); }
+    if (!confirmLive("KAUF", `${CONFIG.risk.trade_size_sol} SOL`)) return;
+    const btn = $("btnBuy"); btn.disabled = true;
+    try { const p = await invoke("paper_buy"); toast(`Gekauft: ${num(p.qty_token, 0)} ${esc(p.token_symbol)}`); await refreshAll(); }
     catch (e) { toast(String(e), true); }
+    finally { btn.disabled = false; }
   });
   $("btnSellLast").addEventListener("click", async () => {
     const open = (await invoke("list_positions", { status: "open", limit: 1 }))[0];
     if (!open) { toast("Keine offene Position", true); return; }
+    if (open.env === "live" && !confirmLive("VERKAUF", `${num(open.qty_token, 0)} ${open.token_symbol}`)) return;
     try { await invoke("close_position", { id: open.id }); toast("Letzte Position geschlossen"); await refreshAll(); }
     catch (e) { toast(String(e), true); }
   });
@@ -374,6 +428,7 @@ function wireEvents() {
       const st = await invoke("dex_status");
       setConn(st.connected, st.message);
       $("walletAddr").textContent = st.wallet_address || "– (kein Wallet gesetzt)";
+      $("walletBal").textContent = st.sol_balance != null ? `${num(st.sol_balance, 4)} SOL` : "–";
       if (st.connected) { MARKET = await invoke("get_market"); updatePriceHead(MARKET); }
     } catch (e) { setConn(false, String(e)); }
   });
@@ -440,9 +495,18 @@ function renderWatchlist(tokens) {
   tokens.forEach((t) => {
     const row = document.createElement("div");
     row.className = "token-row";
+    row.title = "Klicken, um als aktives Token zu übernehmen";
     row.innerHTML = `<div><div class="name">${esc(t.symbol) || "?"} · ${esc(t.name)}</div>
       <div class="mint">${esc((t.mint || "").slice(0, 10))}…</div></div>
       <div class="mc">$${num(t.usd_market_cap, 0)}</div>`;
+    row.addEventListener("click", async () => {
+      const symbol = t.symbol || "TOKEN", mint = t.mint || "", decimals = 6;
+      if (!mint) return;
+      $("cfgTokenMint").value = mint; $("cfgTokenSym").value = symbol; $("cfgTokenDec").value = decimals;
+      await invoke("set_token", { mint, symbol, decimals });
+      toast(`Aktives Token: ${esc(symbol)}`);
+      await refreshAll();
+    });
     box.appendChild(row);
   });
 }
@@ -488,8 +552,8 @@ const Mock = (() => {
   const state = {
     config: {
       env: "paper", mode: "advisory", style: "scalping",
-      dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://lite-api.jup.ag", pumpfun_url: "https://frontend-api.pump.fun", wallet_path: null },
-      risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7 },
+      dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://lite-api.jup.ag", pumpfun_url: "https://frontend-api-v3.pump.fun", wallet_path: null },
+      risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7, max_live_trade_sol: 0.5, max_price_impact_pct: 0.15, max_priority_lamports: 2000000 },
       ai: { model: "claude-opus-4-8", enabled: false },
       fx_fallback_usd_eur: 0.92,
     },
@@ -596,7 +660,9 @@ const Mock = (() => {
           state.candles.push({ ts: Math.floor(Date.now() / 1000), open: last(), high: Math.max(last(), price), low: Math.min(last(), price), close: price, volume: 1000 });
           return view();
         }
-        case "dex_status": return { connected: true, wallet_address: state.config.dex.wallet_path ? "MockWa11et1111111111111111111111111111111111" : null, sol_usd: state.sol_usd, usd_eur: state.usd_eur, env: state.config.env, message: "Vorschau-Modus: simulierte Verbindung." };
+        case "dex_status": return { connected: true, wallet_address: state.config.dex.wallet_path ? "MockWa11et1111111111111111111111111111111111" : null, sol_balance: state.config.dex.wallet_path ? 2.345 : null, sol_usd: state.sol_usd, usd_eur: state.usd_eur, env: state.config.env, message: "Vorschau-Modus: simulierte Verbindung." };
+        case "set_token": state.mint = args.mint; state.symbol = args.symbol; state.decimals = args.decimals; state.candles = []; return null;
+        case "wallet_balance": if (!state.config.dex.wallet_path) throw "Kein Wallet gesetzt."; return 2.345;
         case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
         case "set_claude_key": state.aiKey = (args.key || "").trim() || null; return null;
         case "clear_claude_key": state.aiKey = null; return null;

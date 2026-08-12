@@ -1,12 +1,20 @@
 //! Jupiter aggregator client (quotes + swap transactions).
 //!
-//! Uses the public Jupiter v6 REST API. Quotes are real HTTP calls; the swap
-//! endpoint returns a base64 transaction that the executor signs and sends in
-//! live mode.
+//! Uses Jupiter's Swap API v1 (hosted at `lite-api.jup.ag` free / `api.jup.ag`
+//! with a key). Quotes and swap-transaction builds are real HTTP calls; the
+//! swap endpoint returns a base64 transaction that the executor signs and
+//! sends in live mode.
 
 use crate::models::mints;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::time::Duration;
+
+/// Helper to parse a quote's price impact as a fraction (0.05 = 5%).
+pub fn price_impact_fraction(q: &Quote) -> f64 {
+    q.price_impact_pct.parse::<f64>().unwrap_or(0.0)
+}
 
 /// A parsed Jupiter quote.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +106,44 @@ impl JupiterClient {
             .parse()
             .map_err(|_| Error::Dex("bad outAmount".into()))?;
         Ok(out / 1_000_000_000.0) // lamports → SOL
+    }
+
+    /// Build a swap transaction for `quote`, payable by `user_pubkey`. Returns
+    /// the unsigned transaction as base64 (ready for [`super::tx::sign_transaction`]).
+    pub async fn swap_transaction(
+        &self,
+        quote: &Quote,
+        user_pubkey: &str,
+        max_priority_lamports: u64,
+    ) -> Result<String> {
+        let url = format!("{}/swap/v1/swap", self.base_url.trim_end_matches('/'));
+        let body = json!({
+            "quoteResponse": quote.raw,
+            "userPublicKey": user_pubkey,
+            "wrapAndUnwrapSol": true,
+            "dynamicComputeUnitLimit": true,
+            "prioritizationFeeLamports": {
+                "priorityLevelWithMaxLamports": {
+                    "maxLamports": max_priority_lamports,
+                    "priorityLevel": "high"
+                }
+            }
+        });
+        let resp: serde_json::Value = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(20))
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()
+            .map_err(|e| Error::Dex(format!("jupiter swap build failed: {e}")))?
+            .json()
+            .await?;
+        resp.get("swapTransaction")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| Error::Dex("Jupiter lieferte keine Swap-Transaktion.".into()))
     }
 }
 

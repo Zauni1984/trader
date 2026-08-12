@@ -7,7 +7,10 @@
 
 pub mod executor;
 pub mod jupiter;
+pub mod live;
 pub mod pumpfun;
+pub mod rpc;
+pub mod tx;
 pub mod wallet;
 
 use serde::{Deserialize, Serialize};

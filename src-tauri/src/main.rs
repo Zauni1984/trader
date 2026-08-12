@@ -80,16 +80,34 @@ fn list_positions(
         .map_err(|e| e.to_string())
 }
 
-/// Open a (paper) position at the latest known price using configured sizing.
+/// Open a position — simulated in Paper, a real on-chain swap in Live.
 #[tauri::command]
-fn paper_buy(state: tauri::State<'_, AppState>) -> Result<Position, String> {
-    state.open_position().map_err(|e| e.to_string())
+async fn paper_buy(state: tauri::State<'_, AppState>) -> Result<Position, String> {
+    state.open_position().await.map_err(|e| e.to_string())
 }
 
-/// Close a position at the latest known price.
+/// Close a position — simulated or on-chain depending on the position's env.
 #[tauri::command]
-fn close_position(state: tauri::State<'_, AppState>, id: i64) -> Result<Position, String> {
-    state.close_position(id).map_err(|e| e.to_string())
+async fn close_position(state: tauri::State<'_, AppState>, id: i64) -> Result<Position, String> {
+    state.close_position(id).await.map_err(|e| e.to_string())
+}
+
+/// Set the actively traded token (mint + symbol + decimals) — needed for live.
+#[tauri::command]
+fn set_token(
+    state: tauri::State<'_, AppState>,
+    mint: String,
+    symbol: String,
+    decimals: u8,
+) -> Result<(), String> {
+    state.set_token(mint, symbol, decimals);
+    Ok(())
+}
+
+/// Live wallet SOL balance.
+#[tauri::command]
+async fn wallet_balance(state: tauri::State<'_, AppState>) -> Result<f64, String> {
+    state.wallet_balance().await.map_err(|e| e.to_string())
 }
 
 /// Check the DEX connection: wallet address, live SOL price and FX rate.
@@ -183,6 +201,8 @@ fn main() {
             clear_claude_key,
             ai_status,
             ai_recommend,
+            set_token,
+            wallet_balance,
         ])
         .run(tauri::generate_context!())
         .expect("error while running trader-desktop");
