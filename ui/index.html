@@ -190,25 +190,36 @@
             <button class="btn" id="btnConnect">🔌 Verbinden &amp; prüfen</button>
           </div>
 
-          <h2 style="margin-top:20px">🎯 Aktives Token (für Live-Handel)</h2>
+          <h2 style="margin-top:20px">🔎 Token suchen &amp; handeln (alle Solana-Tokens)</h2>
           <div class="form">
             <div class="full">
-              <label>Token-Mint-Adresse</label>
-              <input id="cfgTokenMint" placeholder="z. B. Mint-Adresse eines pump.fun-Tokens (leer = SOL)" />
-            </div>
-            <div>
-              <label>Symbol</label>
-              <input id="cfgTokenSym" placeholder="z. B. PEPE" />
-            </div>
-            <div>
-              <label>Decimals</label>
-              <input id="cfgTokenDec" type="number" step="1" min="0" max="18" value="6" />
+              <label>Suche nach Symbol, Name oder Mint-Adresse</label>
+              <input id="tokenSearch" placeholder="z. B. BONK, WIF, Jupiter … oder eine Mint-Adresse" autocomplete="off" />
             </div>
           </div>
-          <div class="controls" style="margin-top:12px">
-            <button class="btn" id="btnSetToken">🎯 Token setzen</button>
-          </div>
-          <div class="hint">Tipp: In der pump.fun-Watchlist auf ein Token klicken, um es direkt als aktives Token zu übernehmen.</div>
+          <div class="scrolly" id="searchResults" style="margin-top:10px"><div class="hint">Tippe oben, um jedes beliebige Token auf Solana zu finden und mit einem Klick zum Handeln auszuwählen.</div></div>
+
+          <details style="margin-top:14px">
+            <summary class="hint" style="cursor:pointer">Manuell setzen (Mint direkt eingeben)</summary>
+            <div class="form" style="margin-top:10px">
+              <div class="full">
+                <label>Token-Mint-Adresse</label>
+                <input id="cfgTokenMint" placeholder="Mint-Adresse (leer = SOL)" />
+              </div>
+              <div>
+                <label>Symbol</label>
+                <input id="cfgTokenSym" placeholder="z. B. PEPE" />
+              </div>
+              <div>
+                <label>Decimals</label>
+                <input id="cfgTokenDec" type="number" step="1" min="0" max="18" value="6" />
+              </div>
+            </div>
+            <div class="controls" style="margin-top:12px">
+              <button class="btn" id="btnSetToken">🎯 Token setzen</button>
+            </div>
+          </details>
+          <div class="hint" style="margin-top:8px">Aktives Token: <b id="activeTokenLabel">SOL</b>. Tipp: Auch ein Klick in der pump.fun-Watchlist übernimmt ein Token direkt.</div>
 
           <div class="hint" id="dexHint" style="margin-top:14px">
             Wallet-Adresse: <span id="walletAddr">–</span><br />
@@ -255,6 +266,18 @@
           </div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- Position detail modal -->
+  <div class="modal-backdrop hidden" id="posModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="pmTitle">Position</h3>
+        <button class="modal-x" id="pmClose" title="Schließen">✕</button>
+      </div>
+      <div class="modal-body" id="pmBody"></div>
+      <div class="controls" id="pmActions" style="margin-top:14px"></div>
     </div>
   </div>
 

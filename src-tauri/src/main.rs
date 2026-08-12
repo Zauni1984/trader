@@ -104,6 +104,15 @@ fn set_token(
     Ok(())
 }
 
+/// Search for any Solana token by symbol, name, or mint address.
+#[tauri::command]
+async fn search_tokens(
+    state: tauri::State<'_, AppState>,
+    query: String,
+) -> Result<Vec<trader_core::dex::jupiter::TokenInfo>, String> {
+    state.search_tokens(&query).await.map_err(|e| e.to_string())
+}
+
 /// Live wallet SOL balance.
 #[tauri::command]
 async fn wallet_balance(state: tauri::State<'_, AppState>) -> Result<f64, String> {
@@ -202,6 +211,7 @@ fn main() {
             ai_status,
             ai_recommend,
             set_token,
+            search_tokens,
             wallet_balance,
         ])
         .run(tauri::generate_context!())

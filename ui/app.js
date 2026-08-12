@@ -30,6 +30,8 @@ const $ = (id) => document.getElementById(id);
 
 let CONFIG = null;
 let MARKET = null;
+let ACTIVE_MINT = null; // currently selected token mint (for search highlight)
+let LAST_POSITIONS = []; // cache for the detail modal
 
 // Anthropic models offered in the settings dropdown.
 const AI_MODELS = [
@@ -55,6 +57,8 @@ async function boot() {
   if (MARKET) {
     $("cfgTokenMint").value = MARKET.mint || "";
     $("cfgTokenSym").value = MARKET.symbol || "";
+    ACTIVE_MINT = MARKET.mint || null;
+    $("activeTokenLabel").textContent = MARKET.symbol || "SOL";
   }
   // Gentle live loop (only meaningful with a backend; harmless in mock).
   setInterval(tick, 4000);
@@ -63,6 +67,10 @@ async function boot() {
 async function tick() {
   if (document.hidden) return;
   await refreshSignalAndMarket();
+  // Keep open-position P/L live as the price moves, and reflect any auto-trades.
+  await refreshPositions();
+  await refreshStats();
+  if (typeof refreshAutoStatus === "function") await refreshAutoStatus();
 }
 
 async function refreshAll() {
@@ -145,6 +153,7 @@ function fmtSmall(v) {
 }
 
 function renderPositions(list) {
+  LAST_POSITIONS = list || [];
   const body = $("posBody");
   body.innerHTML = "";
   if (!list.length) {
@@ -153,9 +162,23 @@ function renderPositions(list) {
   }
   list.forEach((p) => {
     const tr = document.createElement("tr");
+    tr.className = "pos-row";
+    tr.title = "Klicken für Details (Ein-/Ausstieg, Gebühren, Tx)";
     const time = new Date(p.opened_ts * 1000).toLocaleString("de-DE", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
-    const pnl = p.pnl_eur;
-    const pnlCell = pnl == null ? "–" : `<span style="color:${pnl >= 0 ? "var(--green)" : "var(--red)"}">${eur.format(pnl)}</span>`;
+    let pnlCell;
+    if (p.status === "open") {
+      // Live, unrealized P/L from the current market price of this token.
+      const u = unrealizedEur(p, MARKET);
+      if (u == null) {
+        pnlCell = `<span style="color:var(--muted)">offen</span>`;
+      } else {
+        const pct = p.entry_value_eur ? (u / p.entry_value_eur) * 100 : 0;
+        pnlCell = `<span class="live-pnl" style="color:${u >= 0 ? "var(--green)" : "var(--red)"}">${u >= 0 ? "▲" : "▼"} ${eur.format(u)} <small>(${num(pct, 1)} %)</small></span>`;
+      }
+    } else {
+      const pnl = p.pnl_eur;
+      pnlCell = pnl == null ? "–" : `<span style="color:${pnl >= 0 ? "var(--green)" : "var(--red)"}">${eur.format(pnl)}</span>`;
+    }
     const fee = (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0);
     const close = p.status === "open" ? `<button class="btn sell" style="padding:5px 10px;font-size:11px" data-close="${p.id}" data-env="${esc(p.env)}" data-qty="${num(p.qty_token, 0)}" data-sym="${esc(p.token_symbol)}">Schließen</button>` : "";
     tr.innerHTML = `
@@ -167,10 +190,12 @@ function renderPositions(list) {
       <td>${eur.format(fee)}</td>
       <td>${pnlCell}</td>
       <td>${close}</td>`;
+    tr.addEventListener("click", () => openPosModal(p.id));
     body.appendChild(tr);
   });
   body.querySelectorAll("[data-close]").forEach((b) =>
-    b.addEventListener("click", async () => {
+    b.addEventListener("click", async (ev) => {
+      ev.stopPropagation(); // don't also open the detail modal
       if (b.dataset.env === "live" && !confirmLive("VERKAUF", `${b.dataset.qty} ${b.dataset.sym}`)) return;
       b.disabled = true;
       try {
@@ -183,6 +208,99 @@ function renderPositions(list) {
       }
     })
   );
+}
+
+/* Live, unrealized P/L in EUR for an open position, priced at the current
+ * market price. Only computable when the position's token is the one currently
+ * tracked (we only have a live price for the active token). Returns null otherwise. */
+function unrealizedEur(p, m) {
+  if (!p || p.status !== "open") return null;
+  if (!m || !m.last_price_sol || p.token_mint !== m.mint) return null;
+  const grossNow = p.qty_token * m.last_price_sol * (m.sol_usd || 0) * (m.usd_eur || 0);
+  return grossNow - p.entry_value_eur - (p.entry_fee_eur || 0);
+}
+
+// ---------------------------------------------------------------------------
+// position detail modal
+// ---------------------------------------------------------------------------
+function dcell(k, v, cls = "") {
+  return `<div class="dcell"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`;
+}
+
+// Live P/L labels for the detail modal (open positions have no realized value yet).
+function livePctLabel(p) {
+  const u = unrealizedEur(p, MARKET);
+  if (u == null || !p.entry_value_eur) return "– (offen)";
+  return `${num((u / p.entry_value_eur) * 100, 2)} % (live)`;
+}
+function pnlDetailLabel(p) {
+  if (p.pnl_eur != null) return eur.format(p.pnl_eur);
+  const u = unrealizedEur(p, MARKET);
+  return u == null ? "– (offen)" : `${eur.format(u)} (unrealisiert)`;
+}
+function liveCls(p) {
+  const u = unrealizedEur(p, MARKET);
+  return u == null ? "" : u >= 0 ? "pos" : "neg";
+}
+
+function openPosModal(id) {
+  const p = LAST_POSITIONS.find((x) => x.id === id);
+  if (!p) return;
+  const solEur = (p.sol_usd_entry || 0) * (p.usd_eur || 0);
+  const fmtSol = (v) => (v == null ? "–" : `${fmtSmall(v)} SOL`);
+  const openTime = new Date(p.opened_ts * 1000).toLocaleString("de-DE");
+  const closeTime = p.closed_ts ? new Date(p.closed_ts * 1000).toLocaleString("de-DE") : "– (noch offen)";
+  const feeTotal = (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0);
+  const pnlCls = p.pnl_eur == null ? "" : p.pnl_eur >= 0 ? "pos" : "neg";
+  const txLink = (sig) =>
+    sig ? `<a href="https://solscan.io/tx/${esc(sig)}" target="_blank" rel="noopener">${esc(sig.slice(0, 16))}…</a>` : "–";
+
+  $("pmTitle").textContent = `${p.token_symbol} · ${p.status === "open" ? "offen" : "geschlossen"}`;
+  $("pmBody").innerHTML = `
+    <div class="detail-grid">
+      ${dcell("Umgebung", esc(String(p.env).toUpperCase()))}
+      ${dcell("Stil", esc(String(p.style)))}
+      ${dcell("Eröffnet", esc(openTime))}
+      ${dcell("Geschlossen", esc(closeTime))}
+      ${dcell("Menge", `${num(p.qty_token, 4)} ${esc(p.token_symbol)}`)}
+      ${dcell("SOL/USD (Einstieg)", num(p.sol_usd_entry, 2))}
+      ${dcell("Einstiegspreis", fmtSol(p.entry_price_sol))}
+      ${dcell("Ausstiegspreis", fmtSol(p.exit_price_sol))}
+      ${dcell("Einstiegswert", eur.format(p.entry_value_eur))}
+      ${dcell("Ausstiegswert", p.exit_value_eur == null ? "–" : eur.format(p.exit_value_eur))}
+      ${dcell("Einstiegsgebühr", eur.format(p.entry_fee_eur || 0))}
+      ${dcell("Ausstiegsgebühr", p.exit_fee_eur == null ? "–" : eur.format(p.exit_fee_eur))}
+      ${dcell("Gebühren gesamt", eur.format(feeTotal))}
+      ${dcell("P/L %", p.pnl_pct == null ? livePctLabel(p) : `${num(p.pnl_pct * 100, 2)} %`, p.pnl_pct == null ? liveCls(p) : pnlCls)}
+      ${dcell(p.status === "open" ? "Aktueller P/L (live)" : "Realisierter P/L", pnlDetailLabel(p), p.pnl_eur == null ? liveCls(p) : pnlCls)}
+      ${dcell("Mint", esc(p.token_mint), "")}
+      ${dcell("Einstiegs-Tx", txLink(p.entry_tx), "")}
+      ${dcell("Ausstiegs-Tx", txLink(p.exit_tx), "")}
+    </div>`;
+
+  const actions = $("pmActions");
+  actions.innerHTML = "";
+  if (p.status === "open") {
+    const b = document.createElement("button");
+    b.className = "btn sell";
+    b.textContent = "▼ Position schließen";
+    b.addEventListener("click", async () => {
+      if (p.env === "live" && !confirmLive("VERKAUF", `${num(p.qty_token, 0)} ${p.token_symbol}`)) return;
+      b.disabled = true;
+      try {
+        await invoke("close_position", { id: p.id });
+        toast("Position geschlossen");
+        closePosModal();
+        await refreshAll();
+      } catch (e) { toast(String(e), true); b.disabled = false; }
+    });
+    actions.appendChild(b);
+  }
+  $("posModal").classList.remove("hidden");
+}
+
+function closePosModal() {
+  $("posModal").classList.add("hidden");
 }
 
 // ---------------------------------------------------------------------------
@@ -391,10 +509,35 @@ function wireEvents() {
     const symbol = $("cfgTokenSym").value.trim() || "TOKEN";
     const decimals = parseInt($("cfgTokenDec").value) || 6;
     if (!mint) { toast("Bitte Token-Mint eintragen", true); return; }
-    await invoke("set_token", { mint, symbol, decimals });
-    toast(`Aktives Token: ${symbol}`);
-    await refreshAll();
+    await selectToken({ mint, symbol, decimals });
   });
+
+  // Live token search — find ANY Solana token by symbol, name, or mint.
+  let searchTimer = null, searchSeq = 0;
+  $("tokenSearch").addEventListener("input", () => {
+    const q = $("tokenSearch").value.trim();
+    clearTimeout(searchTimer);
+    if (q.length < 2) {
+      $("searchResults").innerHTML = `<div class="hint">Tippe mind. 2 Zeichen, um jedes Token auf Solana zu finden.</div>`;
+      return;
+    }
+    $("searchResults").innerHTML = `<div class="hint">Suche „${esc(q)}" …</div>`;
+    searchTimer = setTimeout(async () => {
+      const seq = ++searchSeq;
+      try {
+        const results = await invoke("search_tokens", { query: q });
+        if (seq !== searchSeq) return; // a newer query already superseded this
+        renderSearchResults(results);
+      } catch (e) {
+        if (seq === searchSeq) $("searchResults").innerHTML = `<div class="hint" style="color:var(--red)">${esc(String(e))}</div>`;
+      }
+    }, 300);
+  });
+
+  // Modal close handlers.
+  $("pmClose").addEventListener("click", closePosModal);
+  $("posModal").addEventListener("click", (ev) => { if (ev.target === $("posModal")) closePosModal(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closePosModal(); });
 
   $("btnDemo").addEventListener("click", async () => {
     await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.001, volatility: 0.035 } });
@@ -488,25 +631,61 @@ function renderAiRecommendation(rec) {
   $("aiMeta").textContent = `Modell: ${rec.model || "?"}`;
 }
 
+/* Set the active token everywhere (setup fields, backend, active label) and
+ * refresh the cockpit. Shared by search results, the watchlist and manual entry. */
+async function selectToken({ mint, symbol, decimals }) {
+  if (!mint) { toast("Keine Mint-Adresse", true); return; }
+  symbol = symbol || "TOKEN";
+  decimals = Number.isFinite(decimals) ? decimals : 6;
+  $("cfgTokenMint").value = mint;
+  $("cfgTokenSym").value = symbol;
+  $("cfgTokenDec").value = decimals;
+  await invoke("set_token", { mint, symbol, decimals });
+  ACTIVE_MINT = mint;
+  $("activeTokenLabel").textContent = symbol;
+  toast(`Aktives Token: ${symbol}`);
+  await refreshAll();
+}
+
+function renderSearchResults(tokens) {
+  const box = $("searchResults");
+  box.innerHTML = "";
+  if (!tokens || !tokens.length) {
+    box.innerHTML = `<div class="hint">Kein Token gefunden. Tipp: ganze Mint-Adresse einfügen.</div>`;
+    return;
+  }
+  tokens.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "token-row" + (t.mint === ACTIVE_MINT ? " active-tok" : "");
+    row.title = "Klicken, um dieses Token zu handeln";
+    const badge = t.verified
+      ? `<span class="vpill yes">✔ verifiziert</span>`
+      : `<span class="vpill no">? unbestätigt</span>`;
+    const price = t.price_usd != null ? `$${fmtSmall(t.price_usd)}` : "";
+    row.innerHTML = `<div><div class="name">${esc(t.symbol) || "?"} · ${esc(t.name)}${badge}</div>
+      <div class="mint">${esc((t.mint || "").slice(0, 14))}… · ${t.decimals} dec</div></div>
+      <div class="mc">${price}</div>`;
+    row.addEventListener("click", () =>
+      selectToken({ mint: t.mint, symbol: t.symbol || "TOKEN", decimals: t.decimals ?? 6 })
+    );
+    box.appendChild(row);
+  });
+}
+
 function renderWatchlist(tokens) {
   const box = $("watchlist");
   box.innerHTML = "";
   if (!tokens.length) { box.innerHTML = `<div class="hint">Keine Tokens gefunden.</div>`; return; }
   tokens.forEach((t) => {
     const row = document.createElement("div");
-    row.className = "token-row";
+    row.className = "token-row" + (t.mint === ACTIVE_MINT ? " active-tok" : "");
     row.title = "Klicken, um als aktives Token zu übernehmen";
     row.innerHTML = `<div><div class="name">${esc(t.symbol) || "?"} · ${esc(t.name)}</div>
       <div class="mint">${esc((t.mint || "").slice(0, 10))}…</div></div>
       <div class="mc">$${num(t.usd_market_cap, 0)}</div>`;
-    row.addEventListener("click", async () => {
-      const symbol = t.symbol || "TOKEN", mint = t.mint || "", decimals = 6;
-      if (!mint) return;
-      $("cfgTokenMint").value = mint; $("cfgTokenSym").value = symbol; $("cfgTokenDec").value = decimals;
-      await invoke("set_token", { mint, symbol, decimals });
-      toast(`Aktives Token: ${esc(symbol)}`);
-      await refreshAll();
-    });
+    row.addEventListener("click", () =>
+      selectToken({ mint: t.mint || "", symbol: t.symbol || "TOKEN", decimals: 6 })
+    );
     box.appendChild(row);
   });
 }
@@ -612,14 +791,16 @@ const Mock = (() => {
     const size = state.config.risk.trade_size_sol, slip = state.config.risk.slippage_bps / 1e4;
     const fee = size * 0.01, eff = price * (1 + slip), qty = (size - fee) / eff;
     const rate = state.sol_usd * state.usd_eur;
-    const pos = { id: state.nextId++, opened_ts: Math.floor(Date.now() / 1000), closed_ts: null, env: state.config.env, style: state.config.style, token_mint: state.mint, token_symbol: state.symbol, qty_token: qty, entry_price_sol: eff, entry_value_eur: size * rate, entry_fee_eur: fee * rate, exit_fee_eur: null, sol_usd_entry: state.sol_usd, usd_eur: state.usd_eur, status: "open", pnl_eur: null, pnl_pct: null };
+    const pos = { id: state.nextId++, opened_ts: Math.floor(Date.now() / 1000), closed_ts: null, env: state.config.env, style: state.config.style, token_mint: state.mint, token_symbol: state.symbol, token_decimals: state.decimals, qty_token: qty, entry_price_sol: eff, entry_value_eur: size * rate, entry_fee_eur: fee * rate, exit_price_sol: null, exit_value_eur: null, exit_fee_eur: null, sol_usd_entry: state.sol_usd, sol_usd_exit: null, usd_eur: state.usd_eur, status: "open", pnl_eur: null, pnl_pct: null, entry_tx: state.config.env === "live" ? "MockEntryTx" + Math.random().toString(36).slice(2, 10) : null, exit_tx: null };
     state.positions.unshift(pos); return pos;
   }
   function closePos(id) {
     const p = state.positions.find((x) => x.id === id); if (!p) throw "Position nicht gefunden";
     const price = last(), slip = state.config.risk.slippage_bps / 1e4, eff = price * (1 - slip);
     const gross = p.qty_token * eff, fee = gross * 0.01, net = gross - fee, rate = state.sol_usd * state.usd_eur;
-    p.exit_value_eur = net * rate; p.exit_fee_eur = fee * rate; p.status = "closed"; p.closed_ts = Math.floor(Date.now() / 1000);
+    p.exit_price_sol = eff; p.exit_value_eur = net * rate; p.exit_fee_eur = fee * rate; p.status = "closed"; p.closed_ts = Math.floor(Date.now() / 1000);
+    p.sol_usd_exit = state.sol_usd;
+    p.exit_tx = p.env === "live" ? "MockExitTx" + Math.random().toString(36).slice(2, 10) : null;
     p.pnl_eur = p.exit_value_eur - p.entry_value_eur - p.entry_fee_eur - p.exit_fee_eur;
     p.pnl_pct = p.pnl_eur / p.entry_value_eur; return p;
   }
@@ -662,6 +843,22 @@ const Mock = (() => {
         }
         case "dex_status": return { connected: true, wallet_address: state.config.dex.wallet_path ? "MockWa11et1111111111111111111111111111111111" : null, sol_balance: state.config.dex.wallet_path ? 2.345 : null, sol_usd: state.sol_usd, usd_eur: state.usd_eur, env: state.config.env, message: "Vorschau-Modus: simulierte Verbindung." };
         case "set_token": state.mint = args.mint; state.symbol = args.symbol; state.decimals = args.decimals; state.candles = []; return null;
+        case "search_tokens": {
+          const q = (args.query || "").trim().toLowerCase();
+          if (q.length < 2) return [];
+          const base = [
+            { symbol: "SOL", name: "Wrapped SOL", mint: "So11111111111111111111111111111111111111112", decimals: 9, price_usd: state.sol_usd, verified: true },
+            { symbol: "BONK", name: "Bonk", mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", decimals: 5, price_usd: 0.0000234, verified: true },
+            { symbol: "WIF", name: "dogwifhat", mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", decimals: 6, price_usd: 1.82, verified: true },
+            { symbol: "JUP", name: "Jupiter", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", decimals: 6, price_usd: 0.64, verified: true },
+            { symbol: "USDC", name: "USD Coin", mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6, price_usd: 1.0, verified: true },
+          ];
+          const hits = base.filter((t) => t.symbol.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.mint.toLowerCase().includes(q));
+          if (hits.length) return hits;
+          // Looks like a raw mint address the user pasted — echo it back tradeable.
+          if (q.length >= 32) return [{ symbol: "TOKEN", name: "(Suchergebnis)", mint: args.query.trim(), decimals: 6, price_usd: null, verified: false }];
+          return [{ symbol: q.toUpperCase().slice(0, 6), name: "(Vorschau-Treffer)", mint: "Fk" + Math.random().toString(36).slice(2, 12), decimals: 6, price_usd: Math.random() * 0.01, verified: false }];
+        }
         case "wallet_balance": if (!state.config.dex.wallet_path) throw "Kein Wallet gesetzt."; return 2.345;
         case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
         case "set_claude_key": state.aiKey = (args.key || "").trim() || null; return null;

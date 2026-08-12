@@ -233,6 +233,20 @@ impl AppState {
         m.decimals = decimals;
     }
 
+    /// Search for any Solana token (symbol, name, or mint) via Jupiter.
+    /// This is how the user discovers and picks any token to trade — not just
+    /// a single preset one.
+    pub async fn search_tokens(&self, query: &str) -> Result<Vec<trader_core::dex::jupiter::TokenInfo>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let jup_url = self.config.lock().unwrap().dex.jupiter_url.clone();
+        JupiterClient::new(self.http.clone(), jup_url)
+            .search_tokens(query)
+            .await
+    }
+
     /// Live wallet SOL balance (requires a configured keypair).
     pub async fn wallet_balance(&self) -> Result<f64> {
         let (rpc_url, wallet_path) = {
