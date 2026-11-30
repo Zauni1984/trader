@@ -137,6 +137,20 @@ pub fn evaluate(candles: &[Candle], style: TradeStyle) -> Signal {
     snap.atr = atr;
     snap.vwap = vwap;
 
+    // Extended indicators — surfaced for the AI and the cockpit (they don't
+    // alter the rule vote below, which stays intentionally stable).
+    let stoch = ind::stochastic(candles, 14, 3);
+    snap.stoch_k = last(&stoch.k);
+    snap.stoch_d = last(&stoch.d);
+    let dmi = ind::adx(candles, 14);
+    snap.adx = last(&dmi.adx);
+    snap.plus_di = last(&dmi.plus_di);
+    snap.minus_di = last(&dmi.minus_di);
+    snap.cci = last(&ind::cci(candles, 20));
+    snap.williams_r = last(&ind::williams_r(candles, 14));
+    snap.obv = last(&ind::obv(candles));
+    snap.roc = last(&ind::roc(&closes, 10));
+
     // Each rule contributes a vote in [-1, +1]; + is bullish.
     let mut votes = [0.0f64; 5];
     let mut reasons: Vec<String> = Vec::new();

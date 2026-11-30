@@ -21,6 +21,7 @@ pub mod fx;
 pub mod indicators;
 pub mod journal;
 pub mod models;
+pub mod news;
 pub mod strategy;
 
 pub use models::*;

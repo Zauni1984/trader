@@ -39,6 +39,9 @@ pub struct AiContext {
     pub rule_confidence: f64,
     pub rule_reasons: Vec<String>,
     pub indicators: IndicatorSnapshot,
+    /// Recent crypto-news headlines (from the RSS feeds) for context.
+    #[serde(default)]
+    pub news: Vec<String>,
 }
 
 /// Claude's structured recommendation.
@@ -105,22 +108,33 @@ impl ClaudeClient {
 
 /// Build the Messages API request body (pure — unit-tested).
 fn build_body(model: &str, ctx: &AiContext) -> serde_json::Value {
-    let system = "Du bist ein vorsichtiger, quantitativer Trading-Assistent für Solana-DEX-Handel. \
-        Du erhältst eine Marktmomentaufnahme mit technischen Indikatoren und ein regelbasiertes Signal. \
-        Bewerte die Lage unabhängig und gib eine klare Empfehlung. Sei konservativ: Memecoin-/DEX-Handel \
-        ist hochriskant. Wenn die Lage unklar ist, empfiehl 'hold'. Nenne immer ein konkretes Risiko. \
+    let system = "Du bist ein erfahrener, quantitativer Krypto-Trading-Assistent, der den Handel \
+        eigenständig steuern kann. Du erhältst eine vollständige Marktmomentaufnahme (Preis, viele \
+        technische Indikatoren), ein regelbasiertes Signal und aktuelle Krypto-Nachrichten. Bewerte \
+        Chartlage, Indikatoren UND Nachrichten gemeinsam und gib eine klare Handelsentscheidung. \
+        Gewichte starke, eindeutige Setups höher und bleibe bei widersprüchlicher Lage bei 'hold'. \
+        Beachte: Im Futures-/Hebel-Kontext bedeutet 'sell' eine Short-Position bzw. das Schließen einer \
+        Long-Position. Krypto-Handel ist hochriskant – nenne immer ein konkretes Risiko. \
         Antworte ausschließlich im geforderten JSON-Format, auf Deutsch.";
 
+    let news_block = if ctx.news.is_empty() {
+        "Aktuelle Nachrichten: (keine verfügbar)".to_string()
+    } else {
+        format!("Aktuelle Krypto-Schlagzeilen:\n- {}", ctx.news.join("\n- "))
+    };
+
     let user = format!(
-        "Token: {sym}\nHandelsstil: {style}\nUmgebung: {env}\n\
-         Preis: {psol:.8} SOL (~{peur:.4} €)\n\
+        "Markt: {sym}\nHandelsstil: {style}\nUmgebung: {env}\n\
+         Preis: {psol:.8} (~{peur:.4} €)\n\
          Regelbasiertes Signal: {ract} (Konfidenz {rconf:.2})\n\
          Begründungen der Regeln:\n- {reasons}\n\n\
          Indikatoren:\n\
-         RSI={rsi}\nEMA fast/slow={emaf}/{emas}\nMACD-Hist={macdh}\n\
-         Bollinger unten/oben={bbl}/{bbu}\nVWAP={vwap}\nATR={atr}\n\n\
+         RSI={rsi}\nStochastik K/D={stk}/{std}\nEMA fast/slow={emaf}/{emas}\nMACD-Hist={macdh}\n\
+         ADX={adx} (+DI={pdi} / -DI={mdi})\nCCI={cci}\nWilliams %R={wr}\n\
+         Bollinger unten/oben={bbl}/{bbu}\nVWAP={vwap}\nATR={atr}\nOBV={obv}\nROC%={roc}\n\n\
+         {news}\n\n\
          Gib deine Empfehlung (buy/sell/hold), eine Konfidenz 0..1, eine kurze Begründung \
-         und einen Risikohinweis.",
+         (beziehe Indikatoren UND Nachrichten ein) und einen Risikohinweis.",
         sym = ctx.symbol,
         style = ctx.style,
         env = ctx.env,
@@ -130,13 +144,23 @@ fn build_body(model: &str, ctx: &AiContext) -> serde_json::Value {
         rconf = ctx.rule_confidence,
         reasons = ctx.rule_reasons.join("\n- "),
         rsi = fmt_opt(ctx.indicators.rsi),
+        stk = fmt_opt(ctx.indicators.stoch_k),
+        std = fmt_opt(ctx.indicators.stoch_d),
         emaf = fmt_opt(ctx.indicators.ema_fast),
         emas = fmt_opt(ctx.indicators.ema_slow),
         macdh = fmt_opt(ctx.indicators.macd_hist),
+        adx = fmt_opt(ctx.indicators.adx),
+        pdi = fmt_opt(ctx.indicators.plus_di),
+        mdi = fmt_opt(ctx.indicators.minus_di),
+        cci = fmt_opt(ctx.indicators.cci),
+        wr = fmt_opt(ctx.indicators.williams_r),
         bbl = fmt_opt(ctx.indicators.bb_lower),
         bbu = fmt_opt(ctx.indicators.bb_upper),
         vwap = fmt_opt(ctx.indicators.vwap),
         atr = fmt_opt(ctx.indicators.atr),
+        obv = fmt_opt(ctx.indicators.obv),
+        roc = fmt_opt(ctx.indicators.roc),
+        news = news_block,
     );
 
     serde_json::json!({
@@ -241,6 +265,7 @@ mod tests {
             rule_confidence: 0.42,
             rule_reasons: vec!["RSI 28 → überverkauft".into()],
             indicators: IndicatorSnapshot { price: 0.00012, rsi: Some(28.0), ..Default::default() },
+            news: vec!["Bitcoin ETF sieht Rekordzuflüsse".into()],
         }
     }
 
@@ -249,7 +274,11 @@ mod tests {
         let b = build_body("claude-opus-4-8", &ctx());
         assert_eq!(b["model"], "claude-opus-4-8");
         assert_eq!(b["output_config"]["format"]["type"], "json_schema");
-        assert!(b["messages"][0]["content"].as_str().unwrap().contains("PEPE"));
+        let content = b["messages"][0]["content"].as_str().unwrap();
+        assert!(content.contains("PEPE"));
+        // news + extended indicators reach the model
+        assert!(content.contains("Rekordzuflüsse"));
+        assert!(content.contains("ADX="));
         // system prompt present
         assert!(b["system"].as_str().unwrap().contains("Trading-Assistent"));
     }

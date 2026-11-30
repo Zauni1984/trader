@@ -118,4 +118,23 @@ pub struct IndicatorSnapshot {
     pub bb_lower: Option<f64>,
     pub atr: Option<f64>,
     pub vwap: Option<f64>,
+    // Extended indicators (serde defaults keep older configs/snapshots loading).
+    #[serde(default)]
+    pub stoch_k: Option<f64>,
+    #[serde(default)]
+    pub stoch_d: Option<f64>,
+    #[serde(default)]
+    pub adx: Option<f64>,
+    #[serde(default)]
+    pub plus_di: Option<f64>,
+    #[serde(default)]
+    pub minus_di: Option<f64>,
+    #[serde(default)]
+    pub cci: Option<f64>,
+    #[serde(default)]
+    pub williams_r: Option<f64>,
+    #[serde(default)]
+    pub obv: Option<f64>,
+    #[serde(default)]
+    pub roc: Option<f64>,
 }
