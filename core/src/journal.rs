@@ -329,6 +329,13 @@ impl Journal {
         Ok(v)
     }
 
+    /// Export every recorded position as RFC-4180 CSV (comma-separated, UTF-8),
+    /// newest first — suitable for the Finanzamt and for import into other tools.
+    pub fn export_csv(&self) -> Result<String> {
+        let positions = self.list_positions(None, i64::MAX)?;
+        Ok(positions_to_csv(&positions))
+    }
+
     /// Aggregate stats across all recorded positions.
     pub fn stats(&self) -> Result<Stats> {
         let mut s = Stats::default();
@@ -378,6 +385,81 @@ impl Journal {
             0.0
         };
         Ok(s)
+    }
+}
+
+/// CSV column header (stable order — downstream importers rely on it).
+const CSV_HEADER: &str = "id,opened_utc,closed_utc,env,style,symbol,mint,side,qty_token,\
+entry_price_sol,exit_price_sol,entry_value_eur,exit_value_eur,entry_fee_eur,exit_fee_eur,\
+fees_total_eur,pnl_eur,pnl_pct,sol_usd_entry,sol_usd_exit,usd_eur,status,entry_tx,exit_tx";
+
+/// Render positions as RFC-4180 CSV (pure — unit-tested).
+pub fn positions_to_csv(positions: &[Position]) -> String {
+    let mut out = String::from(CSV_HEADER);
+    out.push('\n');
+    for p in positions {
+        let fees_total = p.entry_fee_eur + p.exit_fee_eur.unwrap_or(0.0);
+        let fields: Vec<String> = vec![
+            p.id.to_string(),
+            iso(p.opened_ts),
+            p.closed_ts.map(iso).unwrap_or_default(),
+            env_str(p.env).to_string(),
+            style_str(p.style).to_string(),
+            p.token_symbol.clone(),
+            p.token_mint.clone(),
+            // Spot positions are long-only; the field exists for the coming
+            // futures (long/short) path so the schema stays stable.
+            "long".to_string(),
+            fmt_f(p.qty_token),
+            fmt_f(p.entry_price_sol),
+            p.exit_price_sol.map(fmt_f).unwrap_or_default(),
+            fmt_f(p.entry_value_eur),
+            p.exit_value_eur.map(fmt_f).unwrap_or_default(),
+            fmt_f(p.entry_fee_eur),
+            p.exit_fee_eur.map(fmt_f).unwrap_or_default(),
+            fmt_f(fees_total),
+            p.pnl_eur.map(fmt_f).unwrap_or_default(),
+            p.pnl_pct.map(fmt_f).unwrap_or_default(),
+            fmt_f(p.sol_usd_entry),
+            p.sol_usd_exit.map(fmt_f).unwrap_or_default(),
+            fmt_f(p.usd_eur),
+            match p.status {
+                PositionStatus::Open => "open".to_string(),
+                PositionStatus::Closed => "closed".to_string(),
+            },
+            p.entry_tx.clone().unwrap_or_default(),
+            p.exit_tx.clone().unwrap_or_default(),
+        ];
+        let row: Vec<String> = fields.iter().map(|f| csv_escape(f)).collect();
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// ISO-8601/RFC-3339 UTC timestamp from a Unix epoch (seconds).
+fn iso(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
+/// Format a float without scientific notation, trimming trailing zeros.
+fn fmt_f(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let s = format!("{v:.10}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.to_string()
+}
+
+/// RFC-4180 field escaping: quote when the field holds a comma, quote or newline.
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
     }
 }
 
@@ -500,6 +582,56 @@ mod tests {
         // Closed at 1_700_000_600: included from an earlier cutoff, excluded from a later one.
         assert!((j.realized_pnl_since(1_700_000_000).unwrap() - 9.50).abs() < 1e-9);
         assert_eq!(j.realized_pnl_since(1_700_000_601).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn csv_export_has_header_and_rows() {
+        let j = Journal::open_in_memory().unwrap();
+        let id = j.open_position(&sample(TradingEnv::Paper)).unwrap();
+        j.close_position(id, 1_700_000_600, 0.00015, 30.0, 0.30, 155.0, Some("sig123".into()))
+            .unwrap();
+        let csv = j.export_csv().unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[0].starts_with("id,opened_utc,closed_utc,"));
+        assert!(lines[0].contains("pnl_eur"));
+        assert!(lines[0].contains("fees_total_eur"));
+        assert_eq!(lines.len(), 2); // header + one position
+        let row = lines[1];
+        assert!(row.contains("PEPE"));
+        assert!(row.contains("closed"));
+        assert!(row.contains("sig123"));
+        assert!(row.contains("2023-11-14T")); // ISO opened timestamp
+    }
+
+    #[test]
+    fn csv_escapes_commas_and_quotes() {
+        let positions = [Position {
+            id: 1,
+            opened_ts: 1_700_000_000,
+            closed_ts: None,
+            env: TradingEnv::Paper,
+            style: TradeStyle::Scalping,
+            token_mint: "Mint".into(),
+            token_symbol: "A,B\"C".into(), // comma + quote must be escaped
+            token_decimals: 6,
+            qty_token: 10.0,
+            entry_price_sol: 0.001,
+            entry_value_eur: 1.0,
+            entry_fee_eur: 0.01,
+            exit_price_sol: None,
+            exit_value_eur: None,
+            exit_fee_eur: None,
+            sol_usd_entry: 150.0,
+            sol_usd_exit: None,
+            usd_eur: 0.92,
+            status: PositionStatus::Open,
+            pnl_eur: None,
+            pnl_pct: None,
+            entry_tx: None,
+            exit_tx: None,
+        }];
+        let csv = positions_to_csv(&positions);
+        assert!(csv.contains("\"A,B\"\"C\""), "got: {csv}");
     }
 
     #[test]

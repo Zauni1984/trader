@@ -3,7 +3,7 @@
 
 mod state;
 
-use state::{AiStatus, AppState, AutoStatus, DemoOpts, DexStatus, MarketView};
+use state::{AiStatus, AppState, AutoStatus, CsvExport, DemoOpts, DexStatus, MarketView};
 use tauri::Manager;
 use trader_core::ai::AiRecommendation;
 use trader_core::config::AppConfig;
@@ -166,6 +166,21 @@ async fn ai_recommend(state: tauri::State<'_, AppState>) -> Result<AiRecommendat
     state.ai_recommend().await.map_err(|e| e.to_string())
 }
 
+/// Export all trades to a CSV file (for the Finanzamt / other tools).
+#[tauri::command]
+fn export_trades_csv(state: tauri::State<'_, AppState>) -> Result<CsvExport, String> {
+    state.export_trades_csv().map_err(|e| e.to_string())
+}
+
+/// Fetch recent crypto-news headlines (RSS) from the big-three outlets.
+#[tauri::command]
+async fn news_headlines(
+    state: tauri::State<'_, AppState>,
+    per_source: Option<usize>,
+) -> Result<Vec<trader_core::news::NewsItem>, String> {
+    Ok(state.news_headlines(per_source.unwrap_or(5)).await)
+}
+
 // ---- Auto-pilot commands ---------------------------------------------------
 
 /// Current auto-pilot status + activity log for the UI.
@@ -259,6 +274,8 @@ fn main() {
             auto_status,
             set_auto_enabled,
             auto_step,
+            export_trades_csv,
+            news_headlines,
         ])
         .run(tauri::generate_context!())
         .expect("error while running trader-desktop");

@@ -21,10 +21,21 @@ Gewinn/Verlust in Euro** aufgezeichnet.
 - **Regel-Signal-Engine** mit gewichteter Aggregation aus RSI, EMA-Cross, MACD,
   Bollinger-Bändern und VWAP.
 - **Echte KI-Empfehlung via Claude** (Anthropic Messages API): Marktmomentaufnahme +
-  Regel-Signal gehen an Claude, das eine strukturierte Empfehlung (Aktion, Konfidenz,
-  Begründung, Risiko-Hinweis) als garantiertes JSON zurückliefert. Modellwahl (Opus 4.8 /
-  Sonnet 5 / Haiku 4.5) im Setup; **API-Key wird lokal & maskiert gespeichert**, nie ans
-  Frontend zurückgegeben.
+  Regel-Signal + **aktuelle Krypto-News** gehen an Claude, das eine strukturierte Empfehlung
+  (Aktion, Konfidenz, Begründung, Risiko-Hinweis) als garantiertes JSON zurückliefert.
+  Modellwahl (Opus 4.8 / Sonnet 5 / Haiku 4.5); **API-Key lokal & maskiert gespeichert**,
+  nie ans Frontend zurückgegeben. Der Auto-Pilot kann den Handel **vollständig von der KI
+  steuern** lassen (Option „KI steuert den Handel").
+- **Erweiterte Indikatoren**: zusätzlich zu RSI/EMA/SMA/MACD/Bollinger/ATR/VWAP jetzt auch
+  **Stochastik (%K/%D), Williams %R, CCI, ADX (+DI/−DI), OBV und ROC** — alle im Cockpit sichtbar
+  und Teil der KI-Analyse.
+- **Krypto-News (RSS)**: Live-Schlagzeilen von **CoinDesk, Cointelegraph und Decrypt** im Cockpit;
+  sie fließen zusätzlich in die KI-Bewertung ein.
+- **CSV-Export für das Finanzamt**: alle Trades sauber als RFC-4180-CSV (UTF-8) mit Zeitstempeln,
+  Gebühren und P/L in EUR — direkt importierbar in Steuer-/Analyse-Tools. Export-Knopf im
+  Positions-Panel; die Datei wird zusätzlich im App-Datenordner (`exports/`) gespeichert.
+- **Einstellungsmenü**: DEX-Verbindung, Token-Suche, Auto-Pilot-Regeln und Claude-API liegen in
+  einem eigenen ⚙-Menü (Schublade), nicht mehr im Hauptfenster.
 - **Drei Handelsstile**: `Sniping` (momentum-lastig, kurze Fenster), `Scalping`
   (mean-reversion), `Swing` (trendfolgend) – jeder mit eigenen Indikator-Parametern.
 - **Zwei Ausführungsmodi**: `Empfehlung` (Mensch bestätigt) und `Auto` (automatische
@@ -69,7 +80,7 @@ trader/
 ```
 
 Die Architektur trennt bewusst **UI-agnostische Kernlogik** (`core`) vom dünnen
-**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 52 Unit-Tests abgesichert.
+**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 64 Unit-Tests abgesichert.
 
 ## Voraussetzungen (Windows 11)
 

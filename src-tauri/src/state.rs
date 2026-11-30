@@ -136,8 +136,18 @@ pub struct AppState {
     /// Claude API key held in memory only; persisted to `key_path`, never to config/journal.
     pub claude_key: Mutex<Option<String>>,
     pub key_path: PathBuf,
+    /// Data directory (journal + CSV exports live here).
+    pub data_dir: PathBuf,
     /// Auto-pilot runtime (peaks, cooldown, activity log).
     pub auto: Mutex<AutoRuntime>,
+}
+
+/// Result of a CSV export: the content and where it was saved on disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvExport {
+    pub csv: String,
+    pub path: String,
+    pub rows: usize,
 }
 
 impl AppState {
@@ -174,8 +184,35 @@ impl AppState {
             config_path,
             claude_key: Mutex::new(claude_key),
             key_path,
+            data_dir: data_dir.to_path_buf(),
             auto: Mutex::new(AutoRuntime::default()),
         })
+    }
+
+    /// Export all trades to a timestamped CSV file in the data dir and also
+    /// return the CSV content (for a client-side download). For the Finanzamt.
+    pub fn export_trades_csv(&self) -> Result<CsvExport> {
+        let (csv, rows) = {
+            let j = self.journal.lock().unwrap();
+            let csv = j.export_csv()?;
+            let rows = csv.lines().count().saturating_sub(1); // minus header
+            (csv, rows)
+        };
+        let dir = self.data_dir.join("exports");
+        std::fs::create_dir_all(&dir)?;
+        let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let path = dir.join(format!("trades_{ts}.csv"));
+        std::fs::write(&path, &csv)?;
+        Ok(CsvExport { csv, path: path.to_string_lossy().to_string(), rows })
+    }
+
+    /// Fetch recent crypto-news headlines from the default RSS feeds.
+    pub async fn news_headlines(&self, per_source: usize) -> Vec<trader_core::news::NewsItem> {
+        let client = trader_core::news::NewsClient::new(
+            self.http.clone(),
+            trader_core::news::default_sources(),
+        );
+        client.headlines(per_source.clamp(1, 20)).await
     }
 
     /// Append an entry to the auto-pilot log (capped ring buffer).
@@ -262,6 +299,27 @@ impl AppState {
         let candles = self.market.lock().unwrap().candles.clone();
         let signal = trader_core::strategy::evaluate(&candles, style);
 
+        // Optionally let Claude drive: it sees chart + indicators + news and its
+        // decision replaces the rule signal. Falls back to the rule signal on error.
+        let (decision_action, decision_confidence) = if auto_cfg.use_ai {
+            match self.ai_recommend().await {
+                Ok(rec) => {
+                    let short = rec.reasoning.chars().take(120).collect::<String>();
+                    self.log_auto(
+                        "info",
+                        format!("KI: {:?} ({:.0} %) – {}", rec.action, rec.confidence * 100.0, short),
+                    );
+                    (rec.action, rec.confidence)
+                }
+                Err(e) => {
+                    self.log_auto("error", format!("KI-Abfrage fehlgeschlagen, nutze Regel-Signal: {e}"));
+                    (signal.action, signal.confidence)
+                }
+            }
+        } else {
+            (signal.action, signal.confidence)
+        };
+
         // 3. Open positions for THIS token + environment become the managed set.
         let open_positions = {
             let j = self.journal.lock().unwrap();
@@ -307,8 +365,8 @@ impl AppState {
         let input = EngineInput {
             now,
             price_sol,
-            action: signal.action,
-            confidence: signal.confidence,
+            action: decision_action,
+            confidence: decision_confidence,
             open: &engine_open,
             last_entry_ts,
             realized_pnl_today_eur: realized_today,
@@ -408,6 +466,14 @@ impl AppState {
         };
         let signal = trader_core::strategy::evaluate(&candles, style);
 
+        // Best-effort: give Claude the latest crypto headlines as extra context.
+        let news: Vec<String> = self
+            .news_headlines(3)
+            .await
+            .into_iter()
+            .map(|n| format!("[{}] {}", n.source, n.title))
+            .collect();
+
         let ctx = AiContext {
             symbol,
             style: style_label(style),
@@ -418,6 +484,7 @@ impl AppState {
             rule_confidence: signal.confidence,
             rule_reasons: signal.reasons.clone(),
             indicators: signal.indicators.clone(),
+            news,
         };
 
         let client = ClaudeClient::new(self.http.clone(), api_key, model);

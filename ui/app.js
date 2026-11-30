@@ -147,6 +147,11 @@ function updateSignal(sig) {
   $("vMacd").textContent = fmtSmall(ind.macd_hist);
   $("vBb").textContent = `${fmtSmall(ind.bb_lower)} / ${fmtSmall(ind.bb_upper)}`;
   $("vVwap").textContent = `${fmtSmall(ind.vwap)} · ${fmtSmall(ind.atr)}`;
+  // Extended indicators (present when the backend/strategy provides them).
+  if ($("vStoch")) $("vStoch").textContent = `${num(ind.stoch_k, 0)} / ${num(ind.stoch_d, 0)}`;
+  if ($("vAdx")) $("vAdx").textContent = ind.adx == null ? "–" : `${num(ind.adx, 0)} (${num(ind.plus_di, 0)} / ${num(ind.minus_di, 0)})`;
+  if ($("vCci")) $("vCci").textContent = `${num(ind.cci, 0)} · ${num(ind.williams_r, 0)}`;
+  if ($("vObv")) $("vObv").textContent = `${fmtSmall(ind.obv)} · ${num(ind.roc, 1)}`;
 }
 
 function fmtSmall(v) {
@@ -446,6 +451,7 @@ function applyAutoToUI(a) {
   $("cfgDailyLoss").value = a.daily_loss_limit_eur ?? 0;
   $("cfgInterval").value = a.interval_secs ?? 3;
   $("cfgReverse").value = String(a.exit_on_reverse ?? true);
+  if ($("cfgUseAi")) $("cfgUseAi").value = String(a.use_ai ?? false);
 }
 
 function collectConfig() {
@@ -480,6 +486,7 @@ function collectAutoConfig() {
   a.daily_loss_limit_eur = parseFloat($("cfgDailyLoss").value) || 0;
   a.interval_secs = Math.min(60, Math.max(1, parseInt($("cfgInterval").value) || 3));
   a.exit_on_reverse = $("cfgReverse").value === "true";
+  a.use_ai = $("cfgUseAi") ? $("cfgUseAi").value === "true" : false;
   // `enabled` is owned by the start/stop button, not the rules form.
   if (a.enabled == null) a.enabled = false;
 }
@@ -575,7 +582,27 @@ function wireEvents() {
   // Modal close handlers.
   $("pmClose").addEventListener("click", closePosModal);
   $("posModal").addEventListener("click", (ev) => { if (ev.target === $("posModal")) closePosModal(); });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closePosModal(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closePosModal(); closeSettings(); } });
+
+  // Settings drawer.
+  $("btnSettings").addEventListener("click", openSettings);
+  $("btnSettingsClose").addEventListener("click", closeSettings);
+  $("settingsBackdrop").addEventListener("click", closeSettings);
+  $("btnAutoRules").addEventListener("click", () => { openSettings(); $("cfgSl").scrollIntoView({ behavior: "smooth", block: "center" }); });
+
+  // News.
+  $("btnNews").addEventListener("click", loadNews);
+
+  // CSV export (Finanzamt / import into other tools).
+  $("btnExportCsv").addEventListener("click", async () => {
+    try {
+      const res = await invoke("export_trades_csv");
+      const csv = res && res.csv ? res.csv : "";
+      if (!csv || csv.trim().split("\n").length <= 1) { toast("Keine Trades zum Exportieren", true); return; }
+      downloadText(csv, "trades_export.csv");
+      toast(res.path ? `${res.rows} Trades exportiert → ${res.path}` : `${(res.rows ?? "")} Trades exportiert`);
+    } catch (e) { toast(String(e), true); }
+  });
 
   $("btnDemo").addEventListener("click", async () => {
     await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.001, volatility: 0.035 } });
@@ -706,6 +733,47 @@ function renderAutoLog(log) {
   });
 }
 
+/* Trigger a client-side download of text (CSV). Works in a normal browser and
+ * in the Tauri WebView; in the hosted artifact sandbox downloads are blocked,
+ * but the native app also saves the file to disk and shows its path. */
+function downloadText(text, filename) {
+  try {
+    const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 0);
+  } catch (e) { /* ignore — native app already saved to disk */ }
+}
+
+function openSettings() {
+  $("settingsDrawer").classList.remove("hidden");
+  $("settingsBackdrop").classList.remove("hidden");
+}
+function closeSettings() {
+  $("settingsDrawer").classList.add("hidden");
+  $("settingsBackdrop").classList.add("hidden");
+}
+
+async function loadNews() {
+  const box = $("newsList");
+  box.innerHTML = `<div class="hint">Lade News …</div>`;
+  try {
+    const items = await invoke("news_headlines", { perSource: 5 });
+    if (!items || !items.length) { box.innerHTML = `<div class="hint">Keine News erhalten.</div>`; return; }
+    box.innerHTML = "";
+    items.forEach((n) => {
+      const row = document.createElement("div");
+      row.className = "news-item";
+      row.innerHTML = `<div class="src">${esc(n.source)}</div><div class="hl">${esc(n.title)}</div>`;
+      box.appendChild(row);
+    });
+  } catch (e) {
+    box.innerHTML = `<div class="hint" style="color:var(--red)">${esc(String(e))}</div>`;
+  }
+}
+
 function setConn(ok, msg) {
   $("connLed").classList.toggle("on", ok);
   $("connText").textContent = ok ? "verbunden" : "getrennt";
@@ -828,7 +896,7 @@ const Mock = (() => {
       dex: { rpc_url: "https://api.mainnet-beta.solana.com", jupiter_url: "https://lite-api.jup.ag", pumpfun_url: "https://frontend-api-v3.pump.fun", wallet_path: null },
       risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7, max_live_trade_sol: 0.5, max_price_impact_pct: 0.15, max_priority_lamports: 2000000 },
       ai: { model: "claude-opus-4-8", enabled: false },
-      auto: { enabled: false, stop_loss_pct: 0.1, take_profit_pct: 0.2, trailing_stop_pct: 0.08, exit_on_reverse: true, max_open_positions: 3, min_confidence: 0.7, cooldown_secs: 15, max_hold_secs: 0, daily_loss_limit_eur: 0, interval_secs: 3 },
+      auto: { enabled: false, stop_loss_pct: 0.1, take_profit_pct: 0.2, trailing_stop_pct: 0.08, exit_on_reverse: true, max_open_positions: 3, min_confidence: 0.7, cooldown_secs: 15, max_hold_secs: 0, daily_loss_limit_eur: 0, interval_secs: 3, use_ai: false },
       fx_fallback_usd_eur: 0.92,
     },
     aiKey: null,
@@ -862,7 +930,22 @@ const Mock = (() => {
     const sigLine = emaJS(macdArr.filter((v) => v != null), 9).at(-1);
     const hist = macdLine != null && sigLine != null ? macdLine - sigLine : 0;
     const vwap = state.candles.reduce((a, c) => a + ((c.high + c.low + c.close) / 3) * c.volume, 0) / state.candles.reduce((a, c) => a + c.volume, 0);
-    Object.assign(snap, { rsi, ema_fast: ef, ema_slow: es, macd: macdLine, macd_hist: hist, vwap, bb_lower: price * 0.97, bb_upper: price * 1.03, atr: price * 0.02 });
+    // Lightweight extended indicators so the preview mirrors the Rust strategy.
+    const win = closes.slice(-14), hi = Math.max(...win), lo = Math.min(...win);
+    const range = hi - lo;
+    const stochK = range > 0 ? ((price - lo) / range) * 100 : 50;
+    const prev10 = closes.at(-11) ?? closes[0];
+    const rocVal = prev10 ? ((price - prev10) / prev10) * 100 : 0;
+    Object.assign(snap, {
+      rsi, ema_fast: ef, ema_slow: es, macd: macdLine, macd_hist: hist, vwap,
+      bb_lower: price * 0.97, bb_upper: price * 1.03, atr: price * 0.02,
+      stoch_k: stochK, stoch_d: stochK, adx: 20 + Math.abs(rocVal),
+      plus_di: ef > es ? 28 : 15, minus_di: ef > es ? 15 : 28,
+      cci: (price - vwap) / (0.015 * (price * 0.02 || 1)),
+      williams_r: range > 0 ? ((hi - price) / range) * -100 : -50,
+      obv: state.candles.reduce((a, c, i) => a + (i > 0 && c.close >= state.candles[i - 1].close ? c.volume : -c.volume), 0),
+      roc: rocVal,
+    });
 
     const reasons = [];
     let votes = [0, 0, 0, 0, 0];
@@ -1010,6 +1093,34 @@ const Mock = (() => {
         }
         case "wallet_balance": if (!state.config.dex.wallet_path) throw "Kein Wallet gesetzt."; return 2.345;
         case "pumpfun_newest": return fakeTokens().slice(0, args.limit || 12);
+        case "export_trades_csv": {
+          const header = "id,opened_utc,closed_utc,env,style,symbol,mint,side,qty_token,entry_price_sol,exit_price_sol,entry_value_eur,exit_value_eur,entry_fee_eur,exit_fee_eur,fees_total_eur,pnl_eur,pnl_pct,sol_usd_entry,sol_usd_exit,usd_eur,status,entry_tx,exit_tx";
+          const iso = (t) => (t ? new Date(t * 1000).toISOString().replace(/\.\d+Z$/, "Z") : "");
+          const esc = (v) => { const s = v == null ? "" : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+          const rows = state.positions.map((p) => [
+            p.id, iso(p.opened_ts), iso(p.closed_ts), p.env, p.style, p.token_symbol, p.token_mint, "long",
+            p.qty_token, p.entry_price_sol, p.exit_price_sol ?? "", p.entry_value_eur, p.exit_value_eur ?? "",
+            p.entry_fee_eur, p.exit_fee_eur ?? "", (p.entry_fee_eur || 0) + (p.exit_fee_eur || 0),
+            p.pnl_eur ?? "", p.pnl_pct ?? "", p.sol_usd_entry, p.sol_usd_exit ?? "", p.usd_eur, p.status,
+            p.entry_tx ?? "", p.exit_tx ?? "",
+          ].map(esc).join(","));
+          const csv = [header, ...rows].join("\n") + "\n";
+          return { csv, path: "", rows: rows.length };
+        }
+        case "news_headlines": {
+          const src = ["CoinDesk", "Cointelegraph", "Decrypt"];
+          const heads = [
+            "Bitcoin hält sich über wichtiger Unterstützung, Analysten erwarten Ausbruch",
+            "Ethereum-Staking-Zuflüsse steigen trotz volatiler Woche",
+            "Solana-Ökosystem verzeichnet Rekord an aktiven Wallets",
+            "SEC-Entscheidung zu weiteren Krypto-ETFs rückt näher",
+            "Memecoin-Hype flaut ab — Trader rotieren in Large Caps",
+          ];
+          const per = args.perSource || 5;
+          const out = [];
+          src.forEach((s) => heads.slice(0, per).forEach((h) => out.push({ source: s, title: `(Vorschau) ${h}`, published: null })));
+          return out;
+        }
         case "auto_status": return autoStatus();
         case "set_auto_enabled": state.config.auto.enabled = !!args.enabled; autoLog("info", args.enabled ? "Auto-Pilot gestartet." : "Auto-Pilot gestoppt."); return null;
         case "auto_step": return autoStep();

@@ -224,6 +224,30 @@ tr.pos-row:hover td { background: rgba(53,224,200,0.08); }
 .auto-log .row.error .m { color: var(--red); }
 .auto-log .row.info .m { color: var(--muted); }
 
+/* ---- news list ---- */
+.news-list { max-height: 220px; }
+.news-item { padding: 7px 6px; border-bottom: 1px solid rgba(90,120,190,0.08); }
+.news-item .src { font-size: 9px; letter-spacing: 1px; text-transform: uppercase; color: var(--teal); }
+.news-item .hl { font-size: 12.5px; line-height: 1.4; }
+
+/* ---- settings drawer ---- */
+.gear { white-space: nowrap; }
+.drawer-backdrop { position: fixed; inset: 0; background: rgba(4,8,16,0.6); backdrop-filter: blur(2px); z-index: 70; }
+.drawer {
+  position: fixed; top: 0; right: 0; height: 100vh; width: min(560px, 94vw);
+  background: var(--panel-solid); border-left: 1px solid var(--border-glow);
+  box-shadow: -12px 0 40px rgba(0,0,0,0.45); z-index: 71;
+  display: flex; flex-direction: column; animation: slidein 0.22s ease;
+}
+@keyframes slidein { from { transform: translateX(30px); opacity: 0.4; } to { transform: translateX(0); opacity: 1; } }
+.drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+}
+.drawer-head h2 { font-size: 16px; letter-spacing: 1px; }
+.drawer-body { overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+.drawer-body .panel { margin: 0; }
+
 /* ---- modal ---- */
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(4,8,16,0.72); backdrop-filter: blur(3px);

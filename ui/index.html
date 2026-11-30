@@ -41,6 +41,8 @@
         <span class="led" id="connLed"></span>
         <span id="connText">getrennt</span>
       </div>
+
+      <button class="btn ghost gear" id="btnSettings" title="Einstellungen">⚙ Einstellungen</button>
     </header>
 
     <div class="mock-banner hidden" id="mockBanner">
@@ -84,6 +86,10 @@
             <div class="metric"><div class="k">MACD Histogramm</div><div class="v neutral" id="vMacd" style="font-size:15px">–</div></div>
             <div class="metric"><div class="k">Bollinger unten / oben</div><div class="v neutral" id="vBb" style="font-size:15px">– / –</div></div>
             <div class="metric"><div class="k">VWAP · ATR</div><div class="v neutral" id="vVwap" style="font-size:15px">– · –</div></div>
+            <div class="metric"><div class="k">Stochastik K / D</div><div class="v neutral" id="vStoch" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">ADX (+DI / −DI)</div><div class="v neutral" id="vAdx" style="font-size:15px">–</div></div>
+            <div class="metric"><div class="k">CCI · Williams %R</div><div class="v neutral" id="vCci" style="font-size:15px">– · –</div></div>
+            <div class="metric"><div class="k">OBV · ROC %</div><div class="v neutral" id="vObv" style="font-size:15px">– · –</div></div>
           </div>
         </section>
 
@@ -97,6 +103,9 @@
               </thead>
               <tbody id="posBody"></tbody>
             </table>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnExportCsv" title="Alle Trades als CSV exportieren (Finanzamt / Import)">⤓ CSV-Export (Finanzamt)</button>
           </div>
         </section>
       </div>
@@ -114,7 +123,7 @@
           </div>
         </section>
 
-        <!-- Auto-pilot -->
+        <!-- Auto-pilot status (rules live in Settings) -->
         <section class="panel">
           <h2>🤖 Auto-Pilot · Hochfrequenz-Handel</h2>
           <div class="auto-head">
@@ -122,62 +131,19 @@
               <span class="led" id="autoLed"></span>
               <span id="autoStateText">gestoppt</span>
             </div>
-            <button class="btn" id="btnAutoToggle">▶ Auto-Pilot starten</button>
+            <div style="display:flex;gap:8px">
+              <button class="btn ghost" id="btnAutoRules" title="Regeln in den Einstellungen öffnen">⚙ Regeln</button>
+              <button class="btn" id="btnAutoToggle">▶ Auto-Pilot starten</button>
+            </div>
           </div>
           <div class="pl-grid" style="margin-top:10px">
             <div class="metric"><div class="k">Verwaltete Positionen</div><div class="v neutral" id="autoManaged">0</div></div>
             <div class="metric"><div class="k">P/L heute (real.)</div><div class="v neutral" id="autoToday">0,00 €</div></div>
           </div>
-
-          <div class="form" style="margin-top:12px">
-            <div>
-              <label>Stop-Loss %</label>
-              <input id="cfgSl" type="number" step="1" min="0" value="10" />
-            </div>
-            <div>
-              <label>Take-Profit %</label>
-              <input id="cfgTp" type="number" step="1" min="0" value="20" />
-            </div>
-            <div>
-              <label>Trailing-Stop % (0 = aus)</label>
-              <input id="cfgTs" type="number" step="1" min="0" value="8" />
-            </div>
-            <div>
-              <label>Max. Positionen</label>
-              <input id="cfgMaxPos" type="number" step="1" min="1" value="3" />
-            </div>
-            <div>
-              <label>Min. Konfidenz</label>
-              <input id="cfgAutoConf" type="number" step="0.05" min="0" max="1" value="0.7" />
-            </div>
-            <div>
-              <label>Cooldown (Sek.)</label>
-              <input id="cfgCooldown" type="number" step="1" min="0" value="15" />
-            </div>
-            <div>
-              <label>Max. Haltedauer (Sek., 0 = aus)</label>
-              <input id="cfgMaxHold" type="number" step="10" min="0" value="0" />
-            </div>
-            <div>
-              <label>Tages-Verlustlimit € (0 = aus)</label>
-              <input id="cfgDailyLoss" type="number" step="5" min="0" value="0" />
-            </div>
-            <div>
-              <label>Tick-Intervall (Sek.)</label>
-              <input id="cfgInterval" type="number" step="1" min="1" max="60" value="3" />
-            </div>
-            <div>
-              <label>Bei Gegensignal schließen</label>
-              <select id="cfgReverse"><option value="true">ja</option><option value="false">nein</option></select>
-            </div>
-          </div>
-          <div class="controls" style="margin-top:12px">
-            <button class="btn ghost" id="btnAutoSave">💾 Regeln speichern</button>
-          </div>
           <div class="hint">
             Der Auto-Pilot handelt das <b id="autoTokenLabel">aktive Token</b> in der aktuellen Umgebung
-            (<span id="autoEnvLabel">DEMO</span>) automatisch nach diesen Regeln. Im <b>Live-Modus</b> bewegt er
-            <b>echtes Geld</b> — Regeln vorher gründlich prüfen und klein starten.
+            (<span id="autoEnvLabel">DEMO</span>) automatisch nach deinen Regeln (⚙ Regeln). Im <b>Live-Modus</b>
+            bewegt er <b>echtes Geld</b> — Regeln vorher prüfen und klein starten.
           </div>
           <h2 style="margin-top:16px;font-size:12px">Aktivitätsprotokoll</h2>
           <div class="scrolly auto-log" id="autoLog"><div class="hint">Noch keine Auto-Aktivität.</div></div>
@@ -186,7 +152,7 @@
         <!-- Claude AI recommendation -->
         <section class="panel">
           <h2>🧠 Claude-Empfehlung</h2>
-          <div id="aiState" class="hint">Claude-API-Key im Setup eintragen, dann „Claude fragen".</div>
+          <div id="aiState" class="hint">Claude-API-Key in den Einstellungen eintragen, dann „Claude fragen".</div>
           <div id="aiResult" class="hidden">
             <div class="signal-action hold" id="aiAction" style="font-size:30px">–</div>
             <div class="metric" style="margin-bottom:8px"><div class="k">Begründung</div><div class="v neutral" id="aiReasoning" style="font-size:13px;font-weight:500;line-height:1.5"></div></div>
@@ -195,6 +161,15 @@
           </div>
           <div class="controls" style="margin-top:12px">
             <button class="btn" id="btnAskClaude">🧠 Claude fragen</button>
+          </div>
+        </section>
+
+        <!-- News -->
+        <section class="panel">
+          <h2>📰 Krypto-News</h2>
+          <div class="scrolly news-list" id="newsList"><div class="hint">News laden, um aktuelle Schlagzeilen von CoinDesk, Cointelegraph und Decrypt zu sehen (fließen auch in die KI-Analyse ein).</div></div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnNews">⟳ News laden</button>
           </div>
         </section>
 
@@ -209,123 +184,6 @@
           </div>
         </section>
 
-        <!-- Setup -->
-        <section class="panel">
-          <h2>Setup · DEX-Verbindung</h2>
-          <div class="form">
-            <div class="full">
-              <label>Solana RPC URL</label>
-              <input id="cfgRpc" placeholder="https://api.mainnet-beta.solana.com" />
-            </div>
-            <div>
-              <label>Jupiter URL</label>
-              <input id="cfgJup" placeholder="https://lite-api.jup.ag" />
-            </div>
-            <div>
-              <label>pump.fun API</label>
-              <input id="cfgPump" placeholder="https://frontend-api-v3.pump.fun" />
-            </div>
-            <div class="full">
-              <label>Wallet-Keypair-Datei (Pfad)</label>
-              <input id="cfgWallet" placeholder="C:\\Users\\you\\wallet.json  (leer lassen für Paper)" />
-            </div>
-            <div>
-              <label>Umgebung</label>
-              <select id="cfgEnv"><option value="paper">Paper (simuliert)</option><option value="live">Live (echt)</option></select>
-            </div>
-            <div>
-              <label>Ordergröße (SOL)</label>
-              <input id="cfgSize" type="number" step="0.01" value="0.1" />
-            </div>
-            <div>
-              <label>Slippage (bps)</label>
-              <input id="cfgSlip" type="number" step="10" value="100" />
-            </div>
-            <div>
-              <label>Min. Auto-Konfidenz</label>
-              <input id="cfgConf" type="number" step="0.05" min="0" max="1" value="0.7" />
-            </div>
-            <div>
-              <label>Live-Limit (max SOL / Order)</label>
-              <input id="cfgMaxLive" type="number" step="0.05" min="0" value="0.5" />
-            </div>
-            <div>
-              <label>Max. Preis-Impact</label>
-              <input id="cfgMaxImpact" type="number" step="0.01" min="0" max="1" value="0.15" />
-            </div>
-          </div>
-          <div class="controls" style="margin-top:14px">
-            <button class="btn" id="btnSave">💾 Speichern</button>
-            <button class="btn" id="btnConnect">🔌 Verbinden &amp; prüfen</button>
-          </div>
-
-          <h2 style="margin-top:20px">🔎 Token suchen &amp; handeln (alle Solana-Tokens)</h2>
-          <div class="form">
-            <div class="full">
-              <label>Suche nach Symbol, Name oder Mint-Adresse</label>
-              <input id="tokenSearch" placeholder="z. B. BONK, WIF, Jupiter … oder eine Mint-Adresse" autocomplete="off" />
-            </div>
-          </div>
-          <div class="scrolly" id="searchResults" style="margin-top:10px"><div class="hint">Tippe oben, um jedes beliebige Token auf Solana zu finden und mit einem Klick zum Handeln auszuwählen.</div></div>
-
-          <details style="margin-top:14px">
-            <summary class="hint" style="cursor:pointer">Manuell setzen (Mint direkt eingeben)</summary>
-            <div class="form" style="margin-top:10px">
-              <div class="full">
-                <label>Token-Mint-Adresse</label>
-                <input id="cfgTokenMint" placeholder="Mint-Adresse (leer = SOL)" />
-              </div>
-              <div>
-                <label>Symbol</label>
-                <input id="cfgTokenSym" placeholder="z. B. PEPE" />
-              </div>
-              <div>
-                <label>Decimals</label>
-                <input id="cfgTokenDec" type="number" step="1" min="0" max="18" value="6" />
-              </div>
-            </div>
-            <div class="controls" style="margin-top:12px">
-              <button class="btn" id="btnSetToken">🎯 Token setzen</button>
-            </div>
-          </details>
-          <div class="hint" style="margin-top:8px">Aktives Token: <b id="activeTokenLabel">SOL</b>. Tipp: Auch ein Klick in der pump.fun-Watchlist übernimmt ein Token direkt.</div>
-
-          <div class="hint" id="dexHint" style="margin-top:14px">
-            Wallet-Adresse: <span id="walletAddr">–</span><br />
-            Wallet-Guthaben: <span id="walletBal">–</span><br />
-            <span class="warn">Hinweis:</span> Der Secret-Key verlässt niemals deinen PC und wird nie gespeichert.
-            Im <b>Live-Modus</b> werden echte On-Chain-Swaps über Jupiter ausgeführt (Wallet-Keypair
-            + aktives Token nötig). Sicherheits-Gates: Ordergrößen-Limit, Preis-Impact-Schutz,
-            Fee-Payer-Prüfung und Einzelbestätigung pro Order.
-          </div>
-
-          <h2 style="margin-top:20px">🧠 KI · Claude-API</h2>
-          <div class="form">
-            <div class="full">
-              <label>Claude-API-Key (sk-ant-…)</label>
-              <input id="cfgAiKey" type="password" placeholder="wird lokal gespeichert, nie an das Frontend zurückgegeben" />
-            </div>
-            <div>
-              <label>Modell</label>
-              <select id="cfgAiModel"></select>
-            </div>
-            <div>
-              <label>KI-Empfehlung</label>
-              <select id="cfgAiEnabled"><option value="true">aktiviert</option><option value="false">deaktiviert</option></select>
-            </div>
-          </div>
-          <div class="controls" style="margin-top:14px">
-            <button class="btn" id="btnAiSave">💾 KI speichern</button>
-            <button class="btn ghost" id="btnAiClear">🗑 Key löschen</button>
-          </div>
-          <div class="hint" id="aiHint">
-            Key-Status: <span id="aiKeyStatus">–</span><br />
-            Der API-Key wird lokal in <code>claude_key.txt</code> (App-Config-Ordner) gespeichert, per
-            <code>chmod 600</code> geschützt, ist in <code>.gitignore</code> ausgeschlossen und wird nie ans
-            Frontend zurückgegeben. Kosten fallen pro Anfrage bei Anthropic an.
-          </div>
-        </section>
-
         <!-- pump.fun watchlist -->
         <section class="panel">
           <h2>pump.fun · Neueste Tokens</h2>
@@ -337,6 +195,195 @@
       </div>
     </div>
   </div>
+
+  <!-- ===================== Settings drawer ===================== -->
+  <div class="drawer-backdrop hidden" id="settingsBackdrop"></div>
+  <aside class="drawer hidden" id="settingsDrawer" aria-label="Einstellungen">
+    <div class="drawer-head">
+      <h2>⚙ Einstellungen</h2>
+      <button class="modal-x" id="btnSettingsClose" title="Schließen">✕</button>
+    </div>
+    <div class="drawer-body">
+
+      <!-- DEX connection -->
+      <section class="panel">
+        <h2>Setup · DEX-Verbindung (Solana)</h2>
+        <div class="form">
+          <div class="full">
+            <label>Solana RPC URL</label>
+            <input id="cfgRpc" placeholder="https://api.mainnet-beta.solana.com" />
+          </div>
+          <div>
+            <label>Jupiter URL</label>
+            <input id="cfgJup" placeholder="https://lite-api.jup.ag" />
+          </div>
+          <div>
+            <label>pump.fun API</label>
+            <input id="cfgPump" placeholder="https://frontend-api-v3.pump.fun" />
+          </div>
+          <div class="full">
+            <label>Wallet-Keypair-Datei (Pfad)</label>
+            <input id="cfgWallet" placeholder="C:\\Users\\you\\wallet.json  (leer lassen für Paper)" />
+          </div>
+          <div>
+            <label>Umgebung</label>
+            <select id="cfgEnv"><option value="paper">Paper (simuliert)</option><option value="live">Live (echt)</option></select>
+          </div>
+          <div>
+            <label>Ordergröße (SOL)</label>
+            <input id="cfgSize" type="number" step="0.01" value="0.1" />
+          </div>
+          <div>
+            <label>Slippage (bps)</label>
+            <input id="cfgSlip" type="number" step="10" value="100" />
+          </div>
+          <div>
+            <label>Min. Auto-Konfidenz</label>
+            <input id="cfgConf" type="number" step="0.05" min="0" max="1" value="0.7" />
+          </div>
+          <div>
+            <label>Live-Limit (max SOL / Order)</label>
+            <input id="cfgMaxLive" type="number" step="0.05" min="0" value="0.5" />
+          </div>
+          <div>
+            <label>Max. Preis-Impact</label>
+            <input id="cfgMaxImpact" type="number" step="0.01" min="0" max="1" value="0.15" />
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnSave">💾 Speichern</button>
+          <button class="btn" id="btnConnect">🔌 Verbinden &amp; prüfen</button>
+        </div>
+        <div class="hint" id="dexHint" style="margin-top:14px">
+          Wallet-Adresse: <span id="walletAddr">–</span><br />
+          Wallet-Guthaben: <span id="walletBal">–</span><br />
+          <span class="warn">Hinweis:</span> Der Secret-Key verlässt niemals deinen PC und wird nie gespeichert.
+          Im <b>Live-Modus</b> werden echte On-Chain-Swaps über Jupiter ausgeführt (Wallet-Keypair
+          + aktives Token nötig). Sicherheits-Gates: Ordergrößen-Limit, Preis-Impact-Schutz,
+          Fee-Payer-Prüfung und Einzelbestätigung pro Order.
+        </div>
+      </section>
+
+      <!-- Token search -->
+      <section class="panel">
+        <h2>🔎 Token suchen &amp; handeln (alle Solana-Tokens)</h2>
+        <div class="form">
+          <div class="full">
+            <label>Suche nach Symbol, Name oder Mint-Adresse</label>
+            <input id="tokenSearch" placeholder="z. B. BONK, WIF, Jupiter … oder eine Mint-Adresse" autocomplete="off" />
+          </div>
+        </div>
+        <div class="scrolly" id="searchResults" style="margin-top:10px"><div class="hint">Tippe oben, um jedes beliebige Token auf Solana zu finden und mit einem Klick zum Handeln auszuwählen.</div></div>
+
+        <details style="margin-top:14px">
+          <summary class="hint" style="cursor:pointer">Manuell setzen (Mint direkt eingeben)</summary>
+          <div class="form" style="margin-top:10px">
+            <div class="full">
+              <label>Token-Mint-Adresse</label>
+              <input id="cfgTokenMint" placeholder="Mint-Adresse (leer = SOL)" />
+            </div>
+            <div>
+              <label>Symbol</label>
+              <input id="cfgTokenSym" placeholder="z. B. PEPE" />
+            </div>
+            <div>
+              <label>Decimals</label>
+              <input id="cfgTokenDec" type="number" step="1" min="0" max="18" value="6" />
+            </div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn" id="btnSetToken">🎯 Token setzen</button>
+          </div>
+        </details>
+        <div class="hint" style="margin-top:8px">Aktives Token: <b id="activeTokenLabel">SOL</b>. Tipp: Auch ein Klick in der pump.fun-Watchlist übernimmt ein Token direkt.</div>
+      </section>
+
+      <!-- Auto-pilot rules -->
+      <section class="panel">
+        <h2>🤖 Auto-Pilot · Regeln</h2>
+        <div class="form">
+          <div>
+            <label>Stop-Loss %</label>
+            <input id="cfgSl" type="number" step="1" min="0" value="10" />
+          </div>
+          <div>
+            <label>Take-Profit %</label>
+            <input id="cfgTp" type="number" step="1" min="0" value="20" />
+          </div>
+          <div>
+            <label>Trailing-Stop % (0 = aus)</label>
+            <input id="cfgTs" type="number" step="1" min="0" value="8" />
+          </div>
+          <div>
+            <label>Max. Positionen</label>
+            <input id="cfgMaxPos" type="number" step="1" min="1" value="3" />
+          </div>
+          <div>
+            <label>Min. Konfidenz</label>
+            <input id="cfgAutoConf" type="number" step="0.05" min="0" max="1" value="0.7" />
+          </div>
+          <div>
+            <label>Cooldown (Sek.)</label>
+            <input id="cfgCooldown" type="number" step="1" min="0" value="15" />
+          </div>
+          <div>
+            <label>Max. Haltedauer (Sek., 0 = aus)</label>
+            <input id="cfgMaxHold" type="number" step="10" min="0" value="0" />
+          </div>
+          <div>
+            <label>Tages-Verlustlimit € (0 = aus)</label>
+            <input id="cfgDailyLoss" type="number" step="5" min="0" value="0" />
+          </div>
+          <div>
+            <label>Tick-Intervall (Sek.)</label>
+            <input id="cfgInterval" type="number" step="1" min="1" max="60" value="3" />
+          </div>
+          <div>
+            <label>Bei Gegensignal schließen</label>
+            <select id="cfgReverse"><option value="true">ja</option><option value="false">nein</option></select>
+          </div>
+          <div>
+            <label>KI steuert den Handel</label>
+            <select id="cfgUseAi"><option value="false">nein (Regel-Engine)</option><option value="true">ja (Claude entscheidet)</option></select>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:12px">
+          <button class="btn ghost" id="btnAutoSave">💾 Regeln speichern</button>
+        </div>
+        <div class="hint">Bei „KI steuert den Handel = ja" fragt der Auto-Pilot bei jedem Tick Claude (Chart + Indikatoren + News) und handelt nach dessen Entscheidung. Ein gültiger Claude-API-Key ist nötig; pro Tick entstehen API-Kosten.</div>
+      </section>
+
+      <!-- Claude API -->
+      <section class="panel">
+        <h2>🧠 KI · Claude-API</h2>
+        <div class="form">
+          <div class="full">
+            <label>Claude-API-Key (sk-ant-…)</label>
+            <input id="cfgAiKey" type="password" placeholder="wird lokal gespeichert, nie an das Frontend zurückgegeben" />
+          </div>
+          <div>
+            <label>Modell</label>
+            <select id="cfgAiModel"></select>
+          </div>
+          <div>
+            <label>KI-Empfehlung</label>
+            <select id="cfgAiEnabled"><option value="true">aktiviert</option><option value="false">deaktiviert</option></select>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnAiSave">💾 KI speichern</button>
+          <button class="btn ghost" id="btnAiClear">🗑 Key löschen</button>
+        </div>
+        <div class="hint" id="aiHint">
+          Key-Status: <span id="aiKeyStatus">–</span><br />
+          Der API-Key wird lokal in <code>claude_key.txt</code> (App-Config-Ordner) gespeichert, per
+          <code>chmod 600</code> geschützt, ist in <code>.gitignore</code> ausgeschlossen und wird nie ans
+          Frontend zurückgegeben. Kosten fallen pro Anfrage bei Anthropic an.
+        </div>
+      </section>
+
+    </div>
+  </aside>
 
   <!-- Position detail modal -->
   <div class="modal-backdrop hidden" id="posModal">

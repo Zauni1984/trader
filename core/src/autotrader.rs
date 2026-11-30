@@ -40,6 +40,10 @@ pub struct AutoConfig {
     pub daily_loss_limit_eur: f64,
     /// Engine tick interval in seconds (how often the loop polls + decides).
     pub interval_secs: u64,
+    /// When true, the engine asks Claude (chart + indicators + news) each tick
+    /// and trades on its decision instead of the rule signal. Needs an API key.
+    #[serde(default)]
+    pub use_ai: bool,
 }
 
 impl Default for AutoConfig {
@@ -56,6 +60,7 @@ impl Default for AutoConfig {
             max_hold_secs: 0,
             daily_loss_limit_eur: 0.0,
             interval_secs: 3,
+            use_ai: false,
         }
     }
 }
@@ -196,6 +201,7 @@ mod tests {
             max_hold_secs: 0,
             daily_loss_limit_eur: 0.0,
             interval_secs: 3,
+            use_ai: false,
         }
     }
 
