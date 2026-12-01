@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use trader_core::ai::{AiContext, AiRecommendation, ClaudeClient};
 use trader_core::autotrader::{self, EngineInput, OpenPos};
+use trader_core::cex::kraken::{self, ExchangePosition, KrakenCreds, KrakenFuturesClient, OrderResult};
+use trader_core::cex::Side;
 use trader_core::config::AppConfig;
 use trader_core::dex::executor::{Executor, FeeModel};
 use trader_core::dex::jupiter::JupiterClient;
@@ -140,6 +142,23 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Auto-pilot runtime (peaks, cooldown, activity log).
     pub auto: Mutex<AutoRuntime>,
+    /// Kraken Futures API key + base64 secret — in memory only, persisted to
+    /// their own local files (never to config/journal, never returned to the UI).
+    pub kraken_key: Mutex<Option<String>>,
+    pub kraken_secret: Mutex<Option<String>>,
+    pub kraken_key_path: PathBuf,
+    pub kraken_secret_path: PathBuf,
+}
+
+/// Kraken status for the UI (never exposes the key/secret).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KrakenStatus {
+    pub has_creds: bool,
+    pub demo: bool,
+    pub coin: String,
+    pub symbol: String,
+    pub leverage: f64,
+    pub order_size: f64,
 }
 
 /// Result of a CSV export: the content and where it was saved on disk.
@@ -159,6 +178,16 @@ impl AppState {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let read_secret = |p: &Path| {
+            std::fs::read_to_string(p)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let kraken_key_path = config_dir.join("kraken_key.txt");
+        let kraken_secret_path = config_dir.join("kraken_secret.txt");
+        let kraken_key = read_secret(&kraken_key_path);
+        let kraken_secret = read_secret(&kraken_secret_path);
         let journal = Journal::open(&data_dir.join("journal.sqlite"))?;
         let http = reqwest::Client::builder()
             .user_agent("solana-cockpit-trader/0.1")
@@ -186,7 +215,96 @@ impl AppState {
             key_path,
             data_dir: data_dir.to_path_buf(),
             auto: Mutex::new(AutoRuntime::default()),
+            kraken_key: Mutex::new(kraken_key),
+            kraken_secret: Mutex::new(kraken_secret),
+            kraken_key_path,
+            kraken_secret_path,
         })
+    }
+
+    // --- Kraken Futures (leveraged long/short) ------------------------------
+
+    /// Store the Kraken API key + base64 secret (memory + local files, chmod 600
+    /// on Unix). Empty values clear them. Never returned to the frontend.
+    pub fn set_kraken_creds(&self, api_key: String, api_secret: String) -> Result<()> {
+        let api_key = api_key.trim().to_string();
+        let api_secret = api_secret.trim().to_string();
+        if api_key.is_empty() || api_secret.is_empty() {
+            return self.clear_kraken_creds();
+        }
+        write_secret_file(&self.kraken_key_path, &api_key)?;
+        write_secret_file(&self.kraken_secret_path, &api_secret)?;
+        *self.kraken_key.lock().unwrap() = Some(api_key);
+        *self.kraken_secret.lock().unwrap() = Some(api_secret);
+        Ok(())
+    }
+
+    pub fn clear_kraken_creds(&self) -> Result<()> {
+        let _ = std::fs::remove_file(&self.kraken_key_path);
+        let _ = std::fs::remove_file(&self.kraken_secret_path);
+        *self.kraken_key.lock().unwrap() = None;
+        *self.kraken_secret.lock().unwrap() = None;
+        Ok(())
+    }
+
+    pub fn kraken_status(&self) -> KrakenStatus {
+        let has_creds =
+            self.kraken_key.lock().unwrap().is_some() && self.kraken_secret.lock().unwrap().is_some();
+        let k = self.config.lock().unwrap().kraken.clone();
+        KrakenStatus {
+            has_creds,
+            demo: k.demo,
+            coin: k.coin.clone(),
+            symbol: kraken::perp_symbol(&k.coin),
+            leverage: k.leverage,
+            order_size: k.order_size,
+        }
+    }
+
+    /// Build a Kraken client for the configured environment, with creds if set.
+    fn kraken_client(&self) -> KrakenFuturesClient {
+        let demo = self.config.lock().unwrap().kraken.demo;
+        let base = if demo { kraken::DEMO_BASE } else { kraken::LIVE_BASE };
+        let creds = match (
+            self.kraken_key.lock().unwrap().clone(),
+            self.kraken_secret.lock().unwrap().clone(),
+        ) {
+            (Some(api_key), Some(api_secret)) => Some(KrakenCreds { api_key, api_secret }),
+            _ => None,
+        };
+        KrakenFuturesClient::new(self.http.clone(), base, creds)
+    }
+
+    /// Live mark price for the active coin's perpetual (public).
+    pub async fn kraken_price(&self) -> Result<f64> {
+        let symbol = kraken::perp_symbol(&self.config.lock().unwrap().kraken.coin);
+        self.kraken_client().ticker(&symbol).await
+    }
+
+    /// Open a leveraged position on the active coin. `side` is "long" | "short".
+    pub async fn kraken_open(&self, side: Side, size: f64) -> Result<OrderResult> {
+        let (symbol, leverage) = {
+            let k = self.config.lock().unwrap().kraken.clone();
+            (kraken::perp_symbol(&k.coin), k.leverage)
+        };
+        let client = self.kraken_client();
+        // Best-effort: set the leverage preference first (ignore failures —
+        // some account/margin modes don't accept it).
+        if leverage > 0.0 {
+            let _ = client.set_leverage(&symbol, leverage).await;
+        }
+        client.open(&symbol, side, size).await
+    }
+
+    /// Close an existing leveraged position on the active coin.
+    pub async fn kraken_close(&self, side: Side, size: f64) -> Result<OrderResult> {
+        let symbol = kraken::perp_symbol(&self.config.lock().unwrap().kraken.coin);
+        self.kraken_client().close(&symbol, side, size).await
+    }
+
+    /// Current open positions on the Kraken account.
+    pub async fn kraken_positions(&self) -> Result<Vec<ExchangePosition>> {
+        self.kraken_client().open_positions().await
     }
 
     /// Export all trades to a timestamped CSV file in the data dir and also
@@ -809,6 +927,20 @@ fn load_wallet(path: &Option<PathBuf>) -> Result<Wallet> {
         .as_ref()
         .ok_or_else(|| Error::Config("Kein Wallet gesetzt — im Setup den Keypair-Pfad eintragen.".into()))?;
     Wallet::load(p)
+}
+
+/// Write a secret to a local file, restricting permissions to 0600 on Unix.
+fn write_secret_file(path: &Path, value: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, value)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 /// Unix timestamp of 00:00 UTC for the day containing `ts` (for daily P/L).

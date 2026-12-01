@@ -3,7 +3,9 @@
 
 mod state;
 
-use state::{AiStatus, AppState, AutoStatus, CsvExport, DemoOpts, DexStatus, MarketView};
+use state::{AiStatus, AppState, AutoStatus, CsvExport, DemoOpts, DexStatus, KrakenStatus, MarketView};
+use trader_core::cex::kraken::{ExchangePosition, OrderResult};
+use trader_core::cex::Side;
 use tauri::Manager;
 use trader_core::ai::AiRecommendation;
 use trader_core::config::AppConfig;
@@ -181,6 +183,67 @@ async fn news_headlines(
     Ok(state.news_headlines(per_source.unwrap_or(5)).await)
 }
 
+// ---- Kraken Futures commands (leveraged long/short) ------------------------
+
+fn parse_side(s: &str) -> Result<Side, String> {
+    match s.to_lowercase().as_str() {
+        "long" | "buy" => Ok(Side::Long),
+        "short" | "sell" => Ok(Side::Short),
+        _ => Err(format!("ungültige Richtung: {s}")),
+    }
+}
+
+#[tauri::command]
+fn kraken_status(state: tauri::State<'_, AppState>) -> Result<KrakenStatus, String> {
+    Ok(state.kraken_status())
+}
+
+#[tauri::command]
+fn set_kraken_creds(
+    state: tauri::State<'_, AppState>,
+    api_key: String,
+    api_secret: String,
+) -> Result<(), String> {
+    state.set_kraken_creds(api_key, api_secret).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_kraken_creds(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.clear_kraken_creds().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kraken_price(state: tauri::State<'_, AppState>) -> Result<f64, String> {
+    state.kraken_price().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kraken_open(
+    state: tauri::State<'_, AppState>,
+    side: String,
+    size: f64,
+) -> Result<OrderResult, String> {
+    let side = parse_side(&side)?;
+    state.kraken_open(side, size).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kraken_close(
+    state: tauri::State<'_, AppState>,
+    side: String,
+    size: f64,
+) -> Result<OrderResult, String> {
+    let side = parse_side(&side)?;
+    state.kraken_close(side, size).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kraken_positions(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ExchangePosition>, String> {
+    state.kraken_positions().await.map_err(|e| e.to_string())
+}
+
 // ---- Auto-pilot commands ---------------------------------------------------
 
 /// Current auto-pilot status + activity log for the UI.
@@ -276,6 +339,13 @@ fn main() {
             auto_step,
             export_trades_csv,
             news_headlines,
+            kraken_status,
+            set_kraken_creds,
+            clear_kraken_creds,
+            kraken_price,
+            kraken_open,
+            kraken_close,
+            kraken_positions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running trader-desktop");

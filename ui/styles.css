@@ -224,6 +224,15 @@ tr.pos-row:hover td { background: rgba(53,224,200,0.08); }
 .auto-log .row.error .m { color: var(--red); }
 .auto-log .row.info .m { color: var(--muted); }
 
+/* ---- kraken futures ---- */
+.kraken-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.kraken-head .badge { background: rgba(255,180,84,0.14); color: var(--amber); }
+.kraken-head .badge.live { background: linear-gradient(180deg, rgba(255,84,112,0.28), rgba(255,84,112,0.1)); color: var(--red); }
+.pos-ex { display: flex; align-items: center; gap: 10px; padding: 7px 6px; border-bottom: 1px solid rgba(90,120,190,0.08); font-family: var(--mono); font-size: 12px; }
+.pos-ex .long { color: var(--green); font-weight: 700; }
+.pos-ex .short { color: var(--red); font-weight: 700; }
+.pos-ex .ex-close { margin-left: auto; }
+
 /* ---- news list ---- */
 .news-list { max-height: 220px; }
 .news-item { padding: 7px 6px; border-bottom: 1px solid rgba(90,120,190,0.08); }

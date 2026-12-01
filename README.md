@@ -80,7 +80,7 @@ trader/
 ```
 
 Die Architektur trennt bewusst **UI-agnostische Kernlogik** (`core`) vom dünnen
-**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 64 Unit-Tests abgesichert.
+**Tauri-Bridge-Layer** (`src-tauri`). Der Core ist mit 72 Unit-Tests abgesichert.
 
 ## Voraussetzungen (Windows 11)
 
@@ -169,6 +169,26 @@ Unit-Tests für jede Regel abgesichert.
 > ⚠️ Im **Live-Modus** bewegt der Auto-Pilot **echtes Geld** ohne weitere Einzelbestätigung —
 > Regeln vorher im Demo-Modus prüfen und mit Kleinstbeträgen starten. Es gelten weiterhin alle
 > Live-Gates (Ordergrößen-Limit, Preis-Impact-Schutz, Fee-Payer-Prüfung).
+
+## Kraken Futures — gehebeltes Long/Short (BTC/ETH)
+
+Ergänzend zum Solana-DEX-Spot-Handel gibt es einen **Kraken-Futures-Pfad** für **Long- und
+Short-Positionen mit Hebel** auf BTC/ETH (und SOL). Kraken Futures ist **EU-reguliert** und für
+deutsche Privatkunden zugänglich und bietet eine **Demo-/Testnet-Umgebung**.
+
+- **Panel „⚡ Kraken Futures"**: Coin-Auswahl (BTC/ETH/SOL), Mark-Preis, Hebel, Ordergröße,
+  **LONG-/SHORT-Buttons**, Liste der offenen Positionen (mit unrealisiertem P/L) und Schließen.
+- **Signatur** exakt nach Krakens Derivatives-REST-Spezifikation:
+  `Authent = Base64(HMAC-SHA512(Base64Decode(secret), SHA256(postData + Nonce + endpointPath)))`
+  — die Krypto-Bausteine sind gegen Standard-Testvektoren (SHA-256, RFC-4231 HMAC-SHA512) abgesichert.
+- **API-Key + Secret** werden **lokal** in `kraken_key.txt` / `kraken_secret.txt` (chmod 600) gespeichert,
+  sind in `.gitignore` ausgeschlossen und werden **nie** ans Frontend zurückgegeben.
+- **Standard = Demo/Testnet** (kein echtes Geld). Live bewegt echtes Geld; jede Order wird einzeln
+  bestätigt. Der Hebel hat **kein eingebautes Limit** — hohes Liquidationsrisiko, zuerst in der Demo testen.
+
+> ⚠️ Rechtlicher Hinweis: Für Krypto-CFDs gilt in der EU ein Hebel-Limit von 2:1; für Krypto-Futures/
+> Perpetuals an zugelassenen Börsen gelten eigene Regeln, die sich ändern können. Prüfe die aktuelle
+> Lage bei BaFin/ESMA und die Verfügbarkeit bei Kraken für deinen Wohnsitz, bevor du mit echtem Geld handelst.
 
 ## Live-Trading (echte On-Chain-Swaps)
 

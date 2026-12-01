@@ -51,6 +51,7 @@ async function boot() {
   wireEvents();
   await refreshAiStatus();
   await refreshAutoStatus();
+  await refreshKrakenStatus();
   // Seed a demo series so the cockpit is never empty on first launch.
   await invoke("demo_series", { opts: { points: 140, start: 0.00012, trend: 0.0012, volatility: 0.03 } });
   await refreshAll();
@@ -437,6 +438,19 @@ function applyConfigToUI(c) {
   setSeg("envSeg", "env", c.env);
   updateEnvBadge(c.env);
   applyAutoToUI(c.auto || {});
+  applyKrakenToUI(c.kraken || {});
+}
+
+// Kraken prefs appear both in the settings drawer and the trading panel.
+function applyKrakenToUI(k) {
+  const coin = k.coin ?? "BTC", demo = k.demo ?? true, lev = k.leverage ?? 3, size = k.order_size ?? 1;
+  if ($("cfgKrakenCoin")) $("cfgKrakenCoin").value = coin;
+  if ($("cfgKrakenDemo")) $("cfgKrakenDemo").value = String(demo);
+  if ($("cfgKrakenLev")) $("cfgKrakenLev").value = lev;
+  if ($("cfgKrakenSize")) $("cfgKrakenSize").value = size;
+  if ($("krakenCoin")) $("krakenCoin").value = coin;
+  if ($("krakenSize")) $("krakenSize").value = size;
+  if ($("krakenLevLabel")) $("krakenLevLabel").textContent = `${lev}×`;
 }
 
 // Auto-pilot rules use percent inputs; config stores fractions.
@@ -489,6 +503,18 @@ function collectAutoConfig() {
   a.use_ai = $("cfgUseAi") ? $("cfgUseAi").value === "true" : false;
   // `enabled` is owned by the start/stop button, not the rules form.
   if (a.enabled == null) a.enabled = false;
+  collectKrakenConfig();
+}
+
+// Read Kraken prefs (from settings, with trading-panel overrides) into CONFIG.kraken.
+function collectKrakenConfig() {
+  if (!CONFIG.kraken) CONFIG.kraken = {};
+  const k = CONFIG.kraken;
+  // Trading panel wins for coin/size if present (it's the active control).
+  k.coin = ($("krakenCoin") && $("krakenCoin").value) || ($("cfgKrakenCoin") && $("cfgKrakenCoin").value) || "BTC";
+  k.demo = $("cfgKrakenDemo") ? $("cfgKrakenDemo").value === "true" : true;
+  k.leverage = parseFloat($("cfgKrakenLev") && $("cfgKrakenLev").value) || 3;
+  k.order_size = parseFloat(($("krakenSize") && $("krakenSize").value) || ($("cfgKrakenSize") && $("cfgKrakenSize").value)) || 1;
 }
 
 function updateEnvBadge(env) {
@@ -592,6 +618,36 @@ function wireEvents() {
 
   // News.
   $("btnNews").addEventListener("click", loadNews);
+
+  // Kraken Futures.
+  $("btnKrakenLong").addEventListener("click", () => krakenTrade("long"));
+  $("btnKrakenShort").addEventListener("click", () => krakenTrade("short"));
+  $("btnKrakenRefresh").addEventListener("click", refreshKrakenMarket);
+  $("krakenCoin").addEventListener("change", async () => {
+    if ($("cfgKrakenCoin")) $("cfgKrakenCoin").value = $("krakenCoin").value; // keep settings in sync
+    await invoke("save_config", { config: collectConfig() });
+    await refreshKrakenStatus(); await refreshKrakenMarket();
+  });
+  $("btnKrakenSave").addEventListener("click", async () => {
+    // Settings are the source of truth on save — mirror into the trading panel
+    // so collectKrakenConfig (which prefers the panel) picks them up.
+    if ($("cfgKrakenCoin")) $("krakenCoin").value = $("cfgKrakenCoin").value;
+    if ($("cfgKrakenSize")) $("krakenSize").value = $("cfgKrakenSize").value;
+    await invoke("save_config", { config: collectConfig() });
+    const key = $("cfgKrakenKey").value.trim(), secret = $("cfgKrakenSecret").value.trim();
+    if (key && secret) {
+      try { await invoke("set_kraken_creds", { apiKey: key, apiSecret: secret }); $("cfgKrakenKey").value = ""; $("cfgKrakenSecret").value = ""; }
+      catch (e) { toast(String(e), true); return; }
+    }
+    applyKrakenToUI(CONFIG.kraken);
+    await refreshKrakenStatus();
+    toast("Kraken-Einstellungen gespeichert");
+  });
+  $("btnKrakenClear").addEventListener("click", async () => {
+    await invoke("clear_kraken_creds");
+    await refreshKrakenStatus();
+    toast("Kraken-Key gelöscht");
+  });
 
   // CSV export (Finanzamt / import into other tools).
   $("btnExportCsv").addEventListener("click", async () => {
@@ -774,6 +830,78 @@ async function loadNews() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Kraken Futures (leveraged long/short)
+// ---------------------------------------------------------------------------
+let KRAKEN_LIVE = false;
+
+async function refreshKrakenStatus() {
+  let s;
+  try { s = await invoke("kraken_status"); } catch (e) { return; }
+  KRAKEN_LIVE = !s.demo;
+  const badge = $("krakenEnvBadge");
+  if (badge) { badge.textContent = s.demo ? "DEMO" : "LIVE"; badge.className = "badge" + (s.demo ? "" : " live"); }
+  if ($("krakenSymbol")) $("krakenSymbol").textContent = s.symbol;
+  if ($("krakenLevLabel")) $("krakenLevLabel").textContent = `${s.leverage}×`;
+  if ($("krakenEnvHint")) $("krakenEnvHint").textContent = s.demo ? "Demo/Testnet" : "LIVE (echtes Geld)";
+  if ($("krakenKeyStatus")) $("krakenKeyStatus").innerHTML = s.has_creds
+    ? `<span style="color:var(--green)">✔ Key gesetzt</span> · ${s.demo ? "Demo" : "LIVE"}`
+    : '<span style="color:var(--red)">✘ kein Key</span>';
+}
+
+async function refreshKrakenMarket() {
+  try {
+    const price = await invoke("kraken_price");
+    if ($("krakenPrice")) $("krakenPrice").textContent = num(price, 2);
+  } catch (e) { if ($("krakenPrice")) $("krakenPrice").textContent = "–"; }
+  try {
+    const pos = await invoke("kraken_positions");
+    renderKrakenPositions(pos);
+  } catch (e) {
+    $("krakenPositions").innerHTML = `<div class="hint">${esc(String(e))}</div>`;
+  }
+}
+
+function renderKrakenPositions(list) {
+  const box = $("krakenPositions");
+  if (!list || !list.length) { box.innerHTML = `<div class="hint">Keine offenen Kraken-Positionen.</div>`; return; }
+  box.innerHTML = "";
+  list.forEach((p) => {
+    const row = document.createElement("div");
+    row.className = "pos-ex";
+    const pnl = p.unrealized_pnl != null ? ` · uPnL ${num(p.unrealized_pnl, 2)}` : "";
+    row.innerHTML = `<span class="${esc(p.side)}">${esc((p.side || "").toUpperCase())}</span>
+      <span>${esc(p.symbol)}</span><span>${num(p.size, 4)} @ ${num(p.entry_price, 2)}${pnl}</span>
+      <button class="btn sell ex-close" style="padding:4px 9px;font-size:11px" data-side="${esc(p.side)}" data-size="${num(p.size, 6)}" data-sym="${esc(p.symbol)}">Schließen</button>`;
+    box.appendChild(row);
+  });
+  box.querySelectorAll(".ex-close").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (KRAKEN_LIVE && !confirm(`🔴 LIVE Kraken: Position ${b.dataset.sym} (${b.dataset.side}) schließen?\n\nECHTES Geld. Fortfahren?`)) return;
+      b.disabled = true;
+      try { await invoke("kraken_close", { side: b.dataset.side, size: Number(b.dataset.size) }); toast("Kraken-Position geschlossen"); await refreshKrakenMarket(); }
+      catch (e) { toast(String(e), true); b.disabled = false; }
+    })
+  );
+}
+
+async function krakenTrade(side) {
+  await invoke("save_config", { config: collectConfig() }); // persist coin/size/leverage
+  await refreshKrakenStatus();
+  const size = parseFloat($("krakenSize").value) || CONFIG.kraken.order_size || 1;
+  const coin = CONFIG.kraken.coin || "BTC";
+  const envWord = KRAKEN_LIVE ? "🔴 LIVE (ECHTES Geld)" : "Demo (simuliert)";
+  if (!confirm(`${side.toUpperCase()} ${size} ${coin} mit ${CONFIG.kraken.leverage}× Hebel\n\nKraken Futures · ${envWord}\n\nAusführen?`)) return;
+  const btn = side === "long" ? $("btnKrakenLong") : $("btnKrakenShort");
+  btn.disabled = true;
+  try {
+    const res = await invoke("kraken_open", { side, size });
+    toast(`Kraken ${side.toUpperCase()}: ${res.status || "gesendet"}`);
+    await refreshKrakenMarket();
+  } catch (e) { toast(String(e), true); }
+  finally { btn.disabled = false; }
+}
+
 function setConn(ok, msg) {
   $("connLed").classList.toggle("on", ok);
   $("connText").textContent = ok ? "verbunden" : "getrennt";
@@ -897,6 +1025,7 @@ const Mock = (() => {
       risk: { trade_size_sol: 0.1, slippage_bps: 100, priority_fee_micro_lamports: 100000, take_profit_pct: 0.2, stop_loss_pct: 0.1, max_open_positions: 3, min_auto_confidence: 0.7, max_live_trade_sol: 0.5, max_price_impact_pct: 0.15, max_priority_lamports: 2000000 },
       ai: { model: "claude-opus-4-8", enabled: false },
       auto: { enabled: false, stop_loss_pct: 0.1, take_profit_pct: 0.2, trailing_stop_pct: 0.08, exit_on_reverse: true, max_open_positions: 3, min_confidence: 0.7, cooldown_secs: 15, max_hold_secs: 0, daily_loss_limit_eur: 0, interval_secs: 3, use_ai: false },
+      kraken: { demo: true, coin: "BTC", leverage: 3, order_size: 1 },
       fx_fallback_usd_eur: 0.92,
     },
     aiKey: null,
@@ -904,7 +1033,10 @@ const Mock = (() => {
     mint: "So11111111111111111111111111111111111111112", symbol: "DEMO", decimals: 9,
     sol_usd: 152.4, usd_eur: 0.92,
     auto: { peaks: {}, lastEntry: null, lastTick: 0, log: [] },
+    kraken: { hasCreds: false, positions: [] },
   };
+  const perp = (coin) => ({ BTC: "PF_XBTUSD", ETH: "PF_ETHUSD", SOL: "PF_SOLUSD" }[(coin || "BTC").toUpperCase()] || (coin || "BTC").toUpperCase());
+  const krakenMark = (coin) => { const base = { BTC: 95000, ETH: 3500, SOL: 150 }[(coin || "BTC").toUpperCase()] || 100; return base * (1 + (Math.random() - 0.5) * 0.01); };
   const last = () => (state.candles.length ? state.candles[state.candles.length - 1].close : 0);
 
   function gen(opts) {
@@ -1106,6 +1238,30 @@ const Mock = (() => {
           ].map(esc).join(","));
           const csv = [header, ...rows].join("\n") + "\n";
           return { csv, path: "", rows: rows.length };
+        }
+        case "kraken_status": {
+          const k = state.config.kraken;
+          return { has_creds: state.kraken.hasCreds, demo: k.demo, coin: k.coin, symbol: perp(k.coin), leverage: k.leverage, order_size: k.order_size };
+        }
+        case "set_kraken_creds": state.kraken.hasCreds = !!(args.apiKey && args.apiSecret); return null;
+        case "clear_kraken_creds": state.kraken.hasCreds = false; return null;
+        case "kraken_price": return krakenMark(state.config.kraken.coin);
+        case "kraken_open": {
+          if (!state.kraken.hasCreds) throw "Kein Kraken-API-Key gesetzt.";
+          const coin = state.config.kraken.coin, sym = perp(coin), side = args.side === "short" ? "short" : "long";
+          state.kraken.positions.push({ symbol: sym, side, size: args.size, entry_price: krakenMark(coin), unrealized_pnl: 0 });
+          return { status: "placed", order_id: "mock-" + Math.random().toString(36).slice(2, 10), raw: {} };
+        }
+        case "kraken_close": {
+          if (!state.kraken.hasCreds) throw "Kein Kraken-API-Key gesetzt.";
+          const i = state.kraken.positions.findIndex((p) => p.side === args.side);
+          if (i >= 0) state.kraken.positions.splice(i, 1);
+          return { status: "placed", order_id: "mock-" + Math.random().toString(36).slice(2, 10), raw: {} };
+        }
+        case "kraken_positions": {
+          if (!state.kraken.hasCreds) return [];
+          const mark = krakenMark(state.config.kraken.coin);
+          return state.kraken.positions.map((p) => ({ ...p, unrealized_pnl: (p.side === "long" ? 1 : -1) * (mark - p.entry_price) * p.size }));
         }
         case "news_headlines": {
           const src = ["CoinDesk", "Cointelegraph", "Decrypt"];

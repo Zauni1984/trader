@@ -123,6 +123,28 @@
           </div>
         </section>
 
+        <!-- Kraken Futures: leveraged long/short -->
+        <section class="panel">
+          <h2>⚡ Kraken Futures · Long/Short + Hebel</h2>
+          <div class="kraken-head">
+            <span class="badge" id="krakenEnvBadge">DEMO</span>
+            <span class="sub">Markt <b id="krakenSymbol">PF_XBTUSD</b></span>
+            <span class="big" id="krakenPrice" style="font-size:20px">–</span>
+            <span class="sub">USD · Hebel <b id="krakenLevLabel">3×</b></span>
+          </div>
+          <div class="form" style="margin-top:10px">
+            <div><label>Coin</label><select id="krakenCoin"><option>BTC</option><option>ETH</option><option>SOL</option></select></div>
+            <div><label>Ordergröße</label><input id="krakenSize" type="number" step="0.1" min="0" value="1" /></div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn buy" id="btnKrakenLong">▲ LONG</button>
+            <button class="btn sell" id="btnKrakenShort">▼ SHORT</button>
+            <button class="btn ghost" id="btnKrakenRefresh" title="Preis &amp; Positionen aktualisieren">↻</button>
+          </div>
+          <div class="scrolly" id="krakenPositions" style="margin-top:10px"><div class="hint">API-Key in den Einstellungen (⚙) setzen, dann „↻" für Preis &amp; Positionen.</div></div>
+          <div class="hint">Gehebelter BTC/ETH-Handel über <b>Kraken Futures</b> (EU-reguliert). <b id="krakenEnvHint">Demo/Testnet</b> — kein echtes Geld. Im <b>Live</b>-Modus bewegt jede Order echtes Geld und wird einzeln bestätigt. Hoher Hebel = hohes Liquidationsrisiko.</div>
+        </section>
+
         <!-- Auto-pilot status (rules live in Settings) -->
         <section class="panel">
           <h2>🤖 Auto-Pilot · Hochfrequenz-Handel</h2>
@@ -379,6 +401,49 @@
           Der API-Key wird lokal in <code>claude_key.txt</code> (App-Config-Ordner) gespeichert, per
           <code>chmod 600</code> geschützt, ist in <code>.gitignore</code> ausgeschlossen und wird nie ans
           Frontend zurückgegeben. Kosten fallen pro Anfrage bei Anthropic an.
+        </div>
+      </section>
+
+      <!-- Kraken Futures API + prefs -->
+      <section class="panel">
+        <h2>⚡ Kraken Futures · API &amp; Hebel</h2>
+        <div class="form">
+          <div class="full">
+            <label>API-Key</label>
+            <input id="cfgKrakenKey" placeholder="Kraken-Futures-API-Key" autocomplete="off" />
+          </div>
+          <div class="full">
+            <label>API-Secret (Base64)</label>
+            <input id="cfgKrakenSecret" type="password" placeholder="wird lokal gespeichert, nie ans Frontend zurückgegeben" autocomplete="off" />
+          </div>
+          <div>
+            <label>Umgebung</label>
+            <select id="cfgKrakenDemo"><option value="true">Demo / Testnet</option><option value="false">Live (echtes Geld)</option></select>
+          </div>
+          <div>
+            <label>Coin</label>
+            <select id="cfgKrakenCoin"><option>BTC</option><option>ETH</option><option>SOL</option></select>
+          </div>
+          <div>
+            <label>Hebel (×)</label>
+            <input id="cfgKrakenLev" type="number" step="1" min="1" value="3" />
+          </div>
+          <div>
+            <label>Ordergröße</label>
+            <input id="cfgKrakenSize" type="number" step="0.1" min="0" value="1" />
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnKrakenSave">💾 Kraken speichern</button>
+          <button class="btn ghost" id="btnKrakenClear">🗑 Key löschen</button>
+        </div>
+        <div class="hint" id="krakenHint">
+          Key-Status: <span id="krakenKeyStatus">–</span><br />
+          Kraken Futures ist EU-reguliert und für deutsche Privatkunden zugänglich. API-Key im
+          Kraken-Futures-Konto erstellen (Demo: <code>demo-futures.kraken.com</code>). Key/Secret werden
+          lokal in <code>kraken_key.txt</code>/<code>kraken_secret.txt</code> (chmod 600) gespeichert, sind in
+          <code>.gitignore</code> ausgeschlossen und werden nie ans Frontend zurückgegeben. Der Hebel hat
+          kein eingebautes Limit — hohes Liquidationsrisiko, zuerst in der Demo testen.
         </div>
       </section>
 

@@ -105,6 +105,27 @@ impl Default for AiConfig {
     }
 }
 
+/// Kraken Futures (leveraged BTC/ETH long/short) settings. The API key + secret
+/// are **never** stored here — only in separate local key files, like the
+/// Claude key. Here we keep only non-secret preferences.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KrakenConfig {
+    /// Use the demo/testnet environment (default true — real money is opt-in).
+    pub demo: bool,
+    /// Active coin to trade (BTC / ETH / SOL …). Mapped to a PF_*USD perpetual.
+    pub coin: String,
+    /// Desired leverage preference (user-chosen; no hard cap per user's choice).
+    pub leverage: f64,
+    /// Default order size in contracts/quantity.
+    pub order_size: f64,
+}
+
+impl Default for KrakenConfig {
+    fn default() -> Self {
+        Self { demo: true, coin: "BTC".into(), leverage: 3.0, order_size: 1.0 }
+    }
+}
+
 /// Top-level app config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -118,6 +139,9 @@ pub struct AppConfig {
     /// Autonomous trade-management (auto-pilot) rules.
     #[serde(default)]
     pub auto: crate::autotrader::AutoConfig,
+    /// Kraken Futures (leveraged long/short) preferences.
+    #[serde(default)]
+    pub kraken: KrakenConfig,
     /// Fallback USD→EUR rate used when the FX API is unreachable.
     pub fx_fallback_usd_eur: f64,
 }
@@ -132,6 +156,7 @@ impl Default for AppConfig {
             risk: RiskConfig::default(),
             ai: AiConfig::default(),
             auto: crate::autotrader::AutoConfig::default(),
+            kraken: KrakenConfig::default(),
             fx_fallback_usd_eur: 0.92,
         }
     }

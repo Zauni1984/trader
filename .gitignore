@@ -18,6 +18,8 @@ dist-ssr
 wallet.json
 secrets.json
 claude_key.txt
+kraken_key.txt
+kraken_secret.txt
 .env
 
 # OS / editor
