@@ -1,23 +1,29 @@
-### AL ###
-#Template for AL projects for Dynamics 365 Business Central
-#launch.json folder
+# Rust
+/target
+**/target
+Cargo.lock.bak
+
+# Tauri build output
+src-tauri/target
+src-tauri/gen
+
+# Node / frontend tooling (UI is dependency-free static files, but keep this safe)
+node_modules
+dist-ssr
+*.local
+
+# App data / secrets — NEVER commit wallet keys or live config
+*.keypair
+*.wallet
+wallet.json
+secrets.json
+claude_key.txt
+kraken_key.txt
+kraken_secret.txt
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
 .vscode/
-#Cache folder
-.alcache/
-#Symbols folder
-.alpackages/
-#Snapshots folder
-.snapshots/
-#Testing Output folder
-.output/
-#Extension App-file
-*.app
-#Rapid Application Development File
-rad.json
-#Translation Base-file
-*.g.xlf
-#License-files
-*.bclicense
-*.flf
-#Test results file
-TestResults.xml
+.idea/

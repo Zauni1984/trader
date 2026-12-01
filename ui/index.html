@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solana Cockpit Trader</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">◎</div>
+        <div>
+          <h1>SOLANA COCKPIT TRADER</h1>
+          <small>DEX · Sniping · Scalping · KI-Signale</small>
+        </div>
+      </div>
+      <div class="spacer"></div>
+
+      <div class="seg" id="styleSeg" title="Handelsstil">
+        <button data-style="sniping">SNIPING</button>
+        <button data-style="scalping">SCALPING</button>
+        <button data-style="swing">SWING</button>
+      </div>
+
+      <div class="seg magenta" id="modeSeg" title="Ausführungsmodus">
+        <button data-mode="advisory">EMPFEHLUNG</button>
+        <button data-mode="auto">AUTO</button>
+      </div>
+
+      <div class="seg env" id="envSeg" title="Demo (simuliert) oder Live (echtes Geld)">
+        <button data-env="paper">DEMO</button>
+        <button data-env="live">LIVE</button>
+      </div>
+
+      <span class="badge paper" id="envBadge">PAPER</span>
+
+      <div class="status-led">
+        <span class="led" id="connLed"></span>
+        <span id="connText">getrennt</span>
+      </div>
+
+      <button class="btn ghost gear" id="btnSettings" title="Einstellungen">⚙ Einstellungen</button>
+    </header>
+
+    <div class="mock-banner hidden" id="mockBanner">
+      ⚠ VORSCHAU-MODUS · kein Tauri-Backend erkannt — Daten sind simuliert
+    </div>
+
+    <div class="live-banner hidden" id="liveBanner">
+      🔴 LIVE-MODUS AKTIV · Trades verwenden ECHTES Geld auf der Blockchain. Jede Order wird vor Ausführung bestätigt.
+    </div>
+
+    <div class="grid">
+      <!-- LEFT column -->
+      <div class="col">
+        <!-- Chart -->
+        <section class="panel">
+          <h2>Marktdaten</h2>
+          <div class="price-head">
+            <span class="sym" id="tokSym">SOL</span>
+            <span class="big" id="priceSol">–</span>
+            <span class="sub">SOL/Token</span>
+            <span class="sub" id="priceEur">≈ – €</span>
+            <span class="sub" id="solUsd">SOL/USD –</span>
+          </div>
+          <canvas class="chart" id="chart" width="900" height="260"></canvas>
+          <div class="controls">
+            <button class="btn ghost" id="btnPoll">↻ Preis abfragen</button>
+            <button class="btn ghost" id="btnDemo">▚ Demo-Daten laden</button>
+          </div>
+        </section>
+
+        <!-- Indicators -->
+        <section class="panel">
+          <h2>Indikatoren</h2>
+          <div class="gauges">
+            <div class="gauge"><canvas id="gRsi" width="150" height="110"></canvas><div class="cap">RSI</div><div class="val" id="vRsi">–</div></div>
+            <div class="gauge"><canvas id="gConf" width="150" height="110"></canvas><div class="cap">Konfidenz</div><div class="val" id="vConf">–</div></div>
+            <div class="gauge"><canvas id="gWin" width="150" height="110"></canvas><div class="cap">Trefferquote</div><div class="val" id="vWin">–</div></div>
+          </div>
+          <div class="pl-grid" style="margin-top:14px">
+            <div class="metric"><div class="k">EMA schnell / langsam</div><div class="v neutral" id="vEma" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">MACD Histogramm</div><div class="v neutral" id="vMacd" style="font-size:15px">–</div></div>
+            <div class="metric"><div class="k">Bollinger unten / oben</div><div class="v neutral" id="vBb" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">VWAP · ATR</div><div class="v neutral" id="vVwap" style="font-size:15px">– · –</div></div>
+            <div class="metric"><div class="k">Stochastik K / D</div><div class="v neutral" id="vStoch" style="font-size:15px">– / –</div></div>
+            <div class="metric"><div class="k">ADX (+DI / −DI)</div><div class="v neutral" id="vAdx" style="font-size:15px">–</div></div>
+            <div class="metric"><div class="k">CCI · Williams %R</div><div class="v neutral" id="vCci" style="font-size:15px">– · –</div></div>
+            <div class="metric"><div class="k">OBV · ROC %</div><div class="v neutral" id="vObv" style="font-size:15px">– · –</div></div>
+          </div>
+        </section>
+
+        <!-- Positions -->
+        <section class="panel">
+          <h2>Positionen &amp; Journal</h2>
+          <div class="scrolly">
+            <table>
+              <thead>
+                <tr><th>Zeit</th><th>Token</th><th>Status</th><th>Menge</th><th>Einstieg €</th><th>Gebühr €</th><th>P/L €</th><th></th></tr>
+              </thead>
+              <tbody id="posBody"></tbody>
+            </table>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnExportCsv" title="Alle Trades als CSV exportieren (Finanzamt / Import)">⤓ CSV-Export (Finanzamt)</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT column -->
+      <div class="col">
+        <!-- Signal -->
+        <section class="panel">
+          <h2>KI-Signal</h2>
+          <div class="signal-action hold" id="sigAction">HOLD</div>
+          <ul class="reasons" id="sigReasons"></ul>
+          <div class="controls" style="margin-top:14px">
+            <button class="btn buy" id="btnBuy">▲ KAUFEN</button>
+            <button class="btn sell" id="btnSellLast">▼ LETZTE SCHLIESSEN</button>
+          </div>
+        </section>
+
+        <!-- Kraken Futures: leveraged long/short -->
+        <section class="panel">
+          <h2>⚡ Kraken Futures · Long/Short + Hebel</h2>
+          <div class="kraken-head">
+            <span class="badge" id="krakenEnvBadge">DEMO</span>
+            <span class="sub">Markt <b id="krakenSymbol">PF_XBTUSD</b></span>
+            <span class="big" id="krakenPrice" style="font-size:20px">–</span>
+            <span class="sub">USD · Hebel <b id="krakenLevLabel">3×</b></span>
+          </div>
+          <div class="form" style="margin-top:10px">
+            <div><label>Coin</label><select id="krakenCoin"><option>BTC</option><option>ETH</option><option>SOL</option></select></div>
+            <div><label>Ordergröße</label><input id="krakenSize" type="number" step="0.1" min="0" value="1" /></div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn buy" id="btnKrakenLong">▲ LONG</button>
+            <button class="btn sell" id="btnKrakenShort">▼ SHORT</button>
+            <button class="btn ghost" id="btnKrakenRefresh" title="Preis &amp; Positionen aktualisieren">↻</button>
+          </div>
+          <div class="scrolly" id="krakenPositions" style="margin-top:10px"><div class="hint">API-Key in den Einstellungen (⚙) setzen, dann „↻" für Preis &amp; Positionen.</div></div>
+          <div class="hint">Gehebelter BTC/ETH-Handel über <b>Kraken Futures</b> (EU-reguliert). <b id="krakenEnvHint">Demo/Testnet</b> — kein echtes Geld. Im <b>Live</b>-Modus bewegt jede Order echtes Geld und wird einzeln bestätigt. Hoher Hebel = hohes Liquidationsrisiko.</div>
+        </section>
+
+        <!-- Auto-pilot status (rules live in Settings) -->
+        <section class="panel">
+          <h2>🤖 Auto-Pilot · Hochfrequenz-Handel</h2>
+          <div class="auto-head">
+            <div class="auto-state">
+              <span class="led" id="autoLed"></span>
+              <span id="autoStateText">gestoppt</span>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="btn ghost" id="btnAutoRules" title="Regeln in den Einstellungen öffnen">⚙ Regeln</button>
+              <button class="btn" id="btnAutoToggle">▶ Auto-Pilot starten</button>
+            </div>
+          </div>
+          <div class="pl-grid" style="margin-top:10px">
+            <div class="metric"><div class="k">Verwaltete Positionen</div><div class="v neutral" id="autoManaged">0</div></div>
+            <div class="metric"><div class="k">P/L heute (real.)</div><div class="v neutral" id="autoToday">0,00 €</div></div>
+          </div>
+          <div class="hint">
+            Der Auto-Pilot handelt das <b id="autoTokenLabel">aktive Token</b> in der aktuellen Umgebung
+            (<span id="autoEnvLabel">DEMO</span>) automatisch nach deinen Regeln (⚙ Regeln). Im <b>Live-Modus</b>
+            bewegt er <b>echtes Geld</b> — Regeln vorher prüfen und klein starten.
+          </div>
+          <h2 style="margin-top:16px;font-size:12px">Aktivitätsprotokoll</h2>
+          <div class="scrolly auto-log" id="autoLog"><div class="hint">Noch keine Auto-Aktivität.</div></div>
+        </section>
+
+        <!-- Claude AI recommendation -->
+        <section class="panel">
+          <h2>🧠 Claude-Empfehlung</h2>
+          <div id="aiState" class="hint">Claude-API-Key in den Einstellungen eintragen, dann „Claude fragen".</div>
+          <div id="aiResult" class="hidden">
+            <div class="signal-action hold" id="aiAction" style="font-size:30px">–</div>
+            <div class="metric" style="margin-bottom:8px"><div class="k">Begründung</div><div class="v neutral" id="aiReasoning" style="font-size:13px;font-weight:500;line-height:1.5"></div></div>
+            <div class="metric"><div class="k">⚠ Risiko-Hinweis</div><div class="v" id="aiRisk" style="font-size:13px;font-weight:500;line-height:1.5;color:var(--amber)"></div></div>
+            <div class="hint" id="aiMeta"></div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn" id="btnAskClaude">🧠 Claude fragen</button>
+          </div>
+        </section>
+
+        <!-- News -->
+        <section class="panel">
+          <h2>📰 Krypto-News</h2>
+          <div class="scrolly news-list" id="newsList"><div class="hint">News laden, um aktuelle Schlagzeilen von CoinDesk, Cointelegraph und Decrypt zu sehen (fließen auch in die KI-Analyse ein).</div></div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnNews">⟳ News laden</button>
+          </div>
+        </section>
+
+        <!-- P/L -->
+        <section class="panel">
+          <h2>Gewinn / Verlust (EUR)</h2>
+          <div class="pl-grid">
+            <div class="metric"><div class="k">Realisierter P/L</div><div class="v neutral" id="mPnl">0,00 €</div></div>
+            <div class="metric"><div class="k">Gebühren gesamt</div><div class="v neutral" id="mFees">0,00 €</div></div>
+            <div class="metric"><div class="k">Offene Positionen</div><div class="v neutral" id="mOpen">0</div></div>
+            <div class="metric"><div class="k">Trades (W / L)</div><div class="v neutral" id="mWL">0 / 0</div></div>
+          </div>
+        </section>
+
+        <!-- pump.fun watchlist -->
+        <section class="panel">
+          <h2>pump.fun · Neueste Tokens</h2>
+          <div class="scrolly" id="watchlist"><div class="hint">„Sniping"-Watchlist — klicke „Laden", um die neuesten Tokens abzurufen.</div></div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn ghost" id="btnWatch">⟳ Watchlist laden</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== Settings drawer ===================== -->
+  <div class="drawer-backdrop hidden" id="settingsBackdrop"></div>
+  <aside class="drawer hidden" id="settingsDrawer" aria-label="Einstellungen">
+    <div class="drawer-head">
+      <h2>⚙ Einstellungen</h2>
+      <button class="modal-x" id="btnSettingsClose" title="Schließen">✕</button>
+    </div>
+    <div class="drawer-body">
+
+      <!-- DEX connection -->
+      <section class="panel">
+        <h2>Setup · DEX-Verbindung (Solana)</h2>
+        <div class="form">
+          <div class="full">
+            <label>Solana RPC URL</label>
+            <input id="cfgRpc" placeholder="https://api.mainnet-beta.solana.com" />
+          </div>
+          <div>
+            <label>Jupiter URL</label>
+            <input id="cfgJup" placeholder="https://lite-api.jup.ag" />
+          </div>
+          <div>
+            <label>pump.fun API</label>
+            <input id="cfgPump" placeholder="https://frontend-api-v3.pump.fun" />
+          </div>
+          <div class="full">
+            <label>Wallet-Keypair-Datei (Pfad)</label>
+            <input id="cfgWallet" placeholder="C:\\Users\\you\\wallet.json  (leer lassen für Paper)" />
+          </div>
+          <div>
+            <label>Umgebung</label>
+            <select id="cfgEnv"><option value="paper">Paper (simuliert)</option><option value="live">Live (echt)</option></select>
+          </div>
+          <div>
+            <label>Ordergröße (SOL)</label>
+            <input id="cfgSize" type="number" step="0.01" value="0.1" />
+          </div>
+          <div>
+            <label>Slippage (bps)</label>
+            <input id="cfgSlip" type="number" step="10" value="100" />
+          </div>
+          <div>
+            <label>Min. Auto-Konfidenz</label>
+            <input id="cfgConf" type="number" step="0.05" min="0" max="1" value="0.7" />
+          </div>
+          <div>
+            <label>Live-Limit (max SOL / Order)</label>
+            <input id="cfgMaxLive" type="number" step="0.05" min="0" value="0.5" />
+          </div>
+          <div>
+            <label>Max. Preis-Impact</label>
+            <input id="cfgMaxImpact" type="number" step="0.01" min="0" max="1" value="0.15" />
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnSave">💾 Speichern</button>
+          <button class="btn" id="btnConnect">🔌 Verbinden &amp; prüfen</button>
+        </div>
+        <div class="hint" id="dexHint" style="margin-top:14px">
+          Wallet-Adresse: <span id="walletAddr">–</span><br />
+          Wallet-Guthaben: <span id="walletBal">–</span><br />
+          <span class="warn">Hinweis:</span> Der Secret-Key verlässt niemals deinen PC und wird nie gespeichert.
+          Im <b>Live-Modus</b> werden echte On-Chain-Swaps über Jupiter ausgeführt (Wallet-Keypair
+          + aktives Token nötig). Sicherheits-Gates: Ordergrößen-Limit, Preis-Impact-Schutz,
+          Fee-Payer-Prüfung und Einzelbestätigung pro Order.
+        </div>
+      </section>
+
+      <!-- Token search -->
+      <section class="panel">
+        <h2>🔎 Token suchen &amp; handeln (alle Solana-Tokens)</h2>
+        <div class="form">
+          <div class="full">
+            <label>Suche nach Symbol, Name oder Mint-Adresse</label>
+            <input id="tokenSearch" placeholder="z. B. BONK, WIF, Jupiter … oder eine Mint-Adresse" autocomplete="off" />
+          </div>
+        </div>
+        <div class="scrolly" id="searchResults" style="margin-top:10px"><div class="hint">Tippe oben, um jedes beliebige Token auf Solana zu finden und mit einem Klick zum Handeln auszuwählen.</div></div>
+
+        <details style="margin-top:14px">
+          <summary class="hint" style="cursor:pointer">Manuell setzen (Mint direkt eingeben)</summary>
+          <div class="form" style="margin-top:10px">
+            <div class="full">
+              <label>Token-Mint-Adresse</label>
+              <input id="cfgTokenMint" placeholder="Mint-Adresse (leer = SOL)" />
+            </div>
+            <div>
+              <label>Symbol</label>
+              <input id="cfgTokenSym" placeholder="z. B. PEPE" />
+            </div>
+            <div>
+              <label>Decimals</label>
+              <input id="cfgTokenDec" type="number" step="1" min="0" max="18" value="6" />
+            </div>
+          </div>
+          <div class="controls" style="margin-top:12px">
+            <button class="btn" id="btnSetToken">🎯 Token setzen</button>
+          </div>
+        </details>
+        <div class="hint" style="margin-top:8px">Aktives Token: <b id="activeTokenLabel">SOL</b>. Tipp: Auch ein Klick in der pump.fun-Watchlist übernimmt ein Token direkt.</div>
+      </section>
+
+      <!-- Auto-pilot rules -->
+      <section class="panel">
+        <h2>🤖 Auto-Pilot · Regeln</h2>
+        <div class="form">
+          <div>
+            <label>Stop-Loss %</label>
+            <input id="cfgSl" type="number" step="1" min="0" value="10" />
+          </div>
+          <div>
+            <label>Take-Profit %</label>
+            <input id="cfgTp" type="number" step="1" min="0" value="20" />
+          </div>
+          <div>
+            <label>Trailing-Stop % (0 = aus)</label>
+            <input id="cfgTs" type="number" step="1" min="0" value="8" />
+          </div>
+          <div>
+            <label>Max. Positionen</label>
+            <input id="cfgMaxPos" type="number" step="1" min="1" value="3" />
+          </div>
+          <div>
+            <label>Min. Konfidenz</label>
+            <input id="cfgAutoConf" type="number" step="0.05" min="0" max="1" value="0.7" />
+          </div>
+          <div>
+            <label>Cooldown (Sek.)</label>
+            <input id="cfgCooldown" type="number" step="1" min="0" value="15" />
+          </div>
+          <div>
+            <label>Max. Haltedauer (Sek., 0 = aus)</label>
+            <input id="cfgMaxHold" type="number" step="10" min="0" value="0" />
+          </div>
+          <div>
+            <label>Tages-Verlustlimit € (0 = aus)</label>
+            <input id="cfgDailyLoss" type="number" step="5" min="0" value="0" />
+          </div>
+          <div>
+            <label>Tick-Intervall (Sek.)</label>
+            <input id="cfgInterval" type="number" step="1" min="1" max="60" value="3" />
+          </div>
+          <div>
+            <label>Bei Gegensignal schließen</label>
+            <select id="cfgReverse"><option value="true">ja</option><option value="false">nein</option></select>
+          </div>
+          <div>
+            <label>KI steuert den Handel</label>
+            <select id="cfgUseAi"><option value="false">nein (Regel-Engine)</option><option value="true">ja (Claude entscheidet)</option></select>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:12px">
+          <button class="btn ghost" id="btnAutoSave">💾 Regeln speichern</button>
+        </div>
+        <div class="hint">Bei „KI steuert den Handel = ja" fragt der Auto-Pilot bei jedem Tick Claude (Chart + Indikatoren + News) und handelt nach dessen Entscheidung. Ein gültiger Claude-API-Key ist nötig; pro Tick entstehen API-Kosten.</div>
+      </section>
+
+      <!-- Claude API -->
+      <section class="panel">
+        <h2>🧠 KI · Claude-API</h2>
+        <div class="form">
+          <div class="full">
+            <label>Claude-API-Key (sk-ant-…)</label>
+            <input id="cfgAiKey" type="password" placeholder="wird lokal gespeichert, nie an das Frontend zurückgegeben" />
+          </div>
+          <div>
+            <label>Modell</label>
+            <select id="cfgAiModel"></select>
+          </div>
+          <div>
+            <label>KI-Empfehlung</label>
+            <select id="cfgAiEnabled"><option value="true">aktiviert</option><option value="false">deaktiviert</option></select>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnAiSave">💾 KI speichern</button>
+          <button class="btn ghost" id="btnAiClear">🗑 Key löschen</button>
+        </div>
+        <div class="hint" id="aiHint">
+          Key-Status: <span id="aiKeyStatus">–</span><br />
+          Der API-Key wird lokal in <code>claude_key.txt</code> (App-Config-Ordner) gespeichert, per
+          <code>chmod 600</code> geschützt, ist in <code>.gitignore</code> ausgeschlossen und wird nie ans
+          Frontend zurückgegeben. Kosten fallen pro Anfrage bei Anthropic an.
+        </div>
+      </section>
+
+      <!-- Kraken Futures API + prefs -->
+      <section class="panel">
+        <h2>⚡ Kraken Futures · API &amp; Hebel</h2>
+        <div class="form">
+          <div class="full">
+            <label>API-Key</label>
+            <input id="cfgKrakenKey" placeholder="Kraken-Futures-API-Key" autocomplete="off" />
+          </div>
+          <div class="full">
+            <label>API-Secret (Base64)</label>
+            <input id="cfgKrakenSecret" type="password" placeholder="wird lokal gespeichert, nie ans Frontend zurückgegeben" autocomplete="off" />
+          </div>
+          <div>
+            <label>Umgebung</label>
+            <select id="cfgKrakenDemo"><option value="true">Demo / Testnet</option><option value="false">Live (echtes Geld)</option></select>
+          </div>
+          <div>
+            <label>Coin</label>
+            <select id="cfgKrakenCoin"><option>BTC</option><option>ETH</option><option>SOL</option></select>
+          </div>
+          <div>
+            <label>Hebel (×)</label>
+            <input id="cfgKrakenLev" type="number" step="1" min="1" value="3" />
+          </div>
+          <div>
+            <label>Ordergröße</label>
+            <input id="cfgKrakenSize" type="number" step="0.1" min="0" value="1" />
+          </div>
+        </div>
+        <div class="controls" style="margin-top:14px">
+          <button class="btn" id="btnKrakenSave">💾 Kraken speichern</button>
+          <button class="btn ghost" id="btnKrakenClear">🗑 Key löschen</button>
+        </div>
+        <div class="hint" id="krakenHint">
+          Key-Status: <span id="krakenKeyStatus">–</span><br />
+          Kraken Futures ist EU-reguliert und für deutsche Privatkunden zugänglich. API-Key im
+          Kraken-Futures-Konto erstellen (Demo: <code>demo-futures.kraken.com</code>). Key/Secret werden
+          lokal in <code>kraken_key.txt</code>/<code>kraken_secret.txt</code> (chmod 600) gespeichert, sind in
+          <code>.gitignore</code> ausgeschlossen und werden nie ans Frontend zurückgegeben. Der Hebel hat
+          kein eingebautes Limit — hohes Liquidationsrisiko, zuerst in der Demo testen.
+        </div>
+      </section>
+
+    </div>
+  </aside>
+
+  <!-- Position detail modal -->
+  <div class="modal-backdrop hidden" id="posModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="pmTitle">Position</h3>
+        <button class="modal-x" id="pmClose" title="Schließen">✕</button>
+      </div>
+      <div class="modal-body" id="pmBody"></div>
+      <div class="controls" id="pmActions" style="margin-top:14px"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+name: build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+# Allow the release step to create/update a GitHub Release with the built app.
+permissions:
+  contents: write
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Fast, platform-independent check: the whole trading core is unit-tested here.
+  test-core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core unit tests
+        run: cargo test -p trader-core --locked
+
+  # Build the actual Windows 11 desktop app. Skipped on pull_request events so a
+  # branch push (which also fires a PR event) builds Windows only once.
+  build-windows:
+    name: Windows installer
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2.0" --locked
+
+      # The frontend is dependency-free static files (no Node build step needed).
+      - name: Build app (MSI + NSIS)
+        run: cargo tauri build
+
+      # Bundle the portable executable into a friendly ZIP for release/download.
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/trader-desktop.exe `
+            -DestinationPath dist/SolanaCockpitTrader-windows-portable.zip -Force
+          Copy-Item target/release/bundle/nsis/*.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/bundle/msi/*.msi dist/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist
+
+      # NB: this is a Cargo workspace, so the target dir is at the REPO ROOT.
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: solana-cockpit-trader-windows
+          if-no-files-found: error
+          path: |
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+
+      - name: Upload standalone executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: solana-cockpit-trader-exe
+          if-no-files-found: error
+          path: target/release/trader-desktop.exe
+
+      # Publish a rolling pre-release with direct-download links (no login needed).
+      - name: Publish Windows release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-latest
+          name: Solana Cockpit Trader — Windows (latest)
+          prerelease: true
+          body: |
+            Automatischer Windows-Build vom letzten Commit auf
+            `claude/crypto-trading-app-windows-yq50c9`.
+
+            - **SolanaCockpitTrader-windows-portable.zip** — ZIP mit der portablen `trader-desktop.exe`
+            - **\*_x64-setup.exe** — NSIS-Installer
+            - **\*_x64_en-US.msi** — MSI-Installer
+
+            ⚠️ Demo-Modus ist Standard. Live-Handel bewegt echtes Geld — zuerst mit
+            Kleinstbeträgen testen.
+          files: |
+            dist/SolanaCockpitTrader-windows-portable.zip
+            dist/*.exe
+            dist/*.msi
