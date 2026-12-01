@@ -15,6 +15,7 @@
 
 pub mod ai;
 pub mod autotrader;
+pub mod cex;
 pub mod config;
 pub mod dex;
 pub mod fx;
